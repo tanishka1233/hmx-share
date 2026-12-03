@@ -119,7 +119,9 @@ Detailed procedure and configuration steps: `docs/PHASE_1_LIVE_TEST_PROCEDURE.md
 
 ## 8. Vercel Preview configuration correction (latest)
 
-Live Preview testing exposed a missing **server-side** configuration pair: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are required by `src/integrations/supabase/client.server.ts`, `auth-middleware.ts` and `transfers.server.ts`; only the `VITE_*` browser equivalents had been configured. Both server variables were added to the existing `hmx-share` Vercel **Preview** environment from `.env.local` via stdin (values never printed). A new GitHub-triggered Preview deployment is required before retesting upload/download. Private credentials (`SUPABASE_SERVICE_ROLE_KEY`, `UPLOAD_TICKET_SECRET`, `EXPIRE_HOOK_SECRET`) remain Preview-only Secrets; no Production environment variable was changed.
+Live Preview testing exposed two configuration defects: (1) missing server-side `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY`; (2) the tracked `.env` contains a stale public publishable key from another project ref, and the browser client prefers `VITE_SUPABASE_PUBLISHABLE_KEY` over `VITE_SUPABASE_ANON_KEY`, so the preview bundle baked the wrong key and sign-in returned `Invalid API key`. All three missing/incorrect Preview variables were added from `.env.local` via stdin, with values never printed. A GitHub-triggered rebuild is required before retesting.
+
+Original server-side finding: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are required by `src/integrations/supabase/client.server.ts`, `auth-middleware.ts` and `transfers.server.ts`; only the `VITE_*` browser equivalents had been configured. Both server variables were added to the existing `hmx-share` Vercel **Preview** environment from `.env.local` via stdin (values never printed). A new GitHub-triggered Preview deployment is required before retesting upload/download. Private credentials (`SUPABASE_SERVICE_ROLE_KEY`, `UPLOAD_TICKET_SECRET`, `EXPIRE_HOOK_SECRET`) remain Preview-only Secrets; no Production environment variable was changed.
 
 ## 9. Outstanding blockers
 
