@@ -143,7 +143,9 @@ BEGIN
      OR NEW.transfer_code IS DISTINCT FROM OLD.transfer_code
      OR NEW.storage_path IS DISTINCT FROM OLD.storage_path
      OR NEW.created_at IS DISTINCT FROM OLD.created_at
-     OR NEW.user_id IS DISTINCT FROM OLD.user_id
+     -- Allow FK ON DELETE SET NULL when an auth user is removed; still forbid reassignment.
+     OR (NEW.user_id IS DISTINCT FROM OLD.user_id
+         AND NOT (OLD.user_id IS NOT NULL AND NEW.user_id IS NULL))
      OR NEW.file_name IS DISTINCT FROM OLD.file_name
      OR NEW.file_size IS DISTINCT FROM OLD.file_size
      OR NEW.file_type IS DISTINCT FROM OLD.file_type
