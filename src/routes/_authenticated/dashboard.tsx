@@ -1,19 +1,23 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, type LinkProps } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Upload, Download, Send, DownloadCloud, HardDrive, Activity } from "lucide-react";
 import { AppShell, PageHeader } from "@/components/AppShell";
 import { TransferCard } from "@/components/TransferCard";
 import { useAuth } from "@/hooks/use-auth";
+import { useTransferActions } from "@/hooks/use-transfer-actions";
 import { formatBytes } from "@/lib/format";
-import { fetchMyTransfers, isExpired, deleteTransfer, extendExpiry } from "@/lib/transfers";
-import { toast } from "sonner";
+import { fetchMyTransfers, isExpired } from "@/lib/transfers";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [
       { title: "Dashboard — HMX Share" },
-      { name: "description", content: "Your HMX Share dashboard: active transfers, downloads, storage used and recent activity." },
+      {
+        name: "description",
+        content:
+          "Your HMX Share dashboard: active transfers, downloads, storage used and recent activity.",
+      },
       { property: "og:title", content: "Dashboard — HMX Share" },
       { property: "og:description", content: "Track your HMX Share transfers and downloads." },
       { property: "og:type", content: "website" },
@@ -32,7 +36,8 @@ function DashboardPage() {
     return () => clearInterval(t);
   }, []);
 
-  const { data: transfers = [], isLoading, refetch } = useQuery({
+  const { onDelete, onExtend } = useTransferActions();
+  const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["my-transfers", user?.id],
     queryFn: () => fetchMyTransfers(user!.id),
     enabled: !!user,
@@ -92,24 +97,8 @@ function DashboardPage() {
                 key={t.id}
                 transfer={t}
                 now={now}
-                onDelete={async (tr) => {
-                  try {
-                    await deleteTransfer(tr);
-                    toast.success("Transfer deleted");
-                    refetch();
-                  } catch (e) {
-                    toast.error(e instanceof Error ? e.message : "Delete failed");
-                  }
-                }}
-                onExtend={async (tr, ms) => {
-                  try {
-                    await extendExpiry(tr, ms);
-                    toast.success("Expiry extended");
-                    refetch();
-                  } catch (e) {
-                    toast.error(e instanceof Error ? e.message : "Could not extend");
-                  }
-                }}
+                onDelete={onDelete}
+                onExtend={onExtend}
               />
             ))}
           </div>
@@ -135,7 +124,7 @@ function QuickAction({
   label,
   search,
 }: {
-  to: string;
+  to: NonNullable<LinkProps["to"]>;
   icon: React.ReactNode;
   label: string;
   search?: boolean;

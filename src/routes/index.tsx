@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, type LinkProps } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { Upload, Download, Shield, Zap, Clock, QrCode } from "lucide-react";
 import { Nav } from "@/components/Nav";
@@ -38,15 +38,15 @@ function Home() {
         >
           <span className="inline-flex items-center gap-2 rounded-full glass px-4 py-1.5 text-xs font-medium text-muted-foreground">
             <span className="h-2 w-2 rounded-full bg-success animate-pulse" />
-            End-to-end encrypted transfers
+            Private expiring ZIP transfers
           </span>
           <h1 className="mt-6 text-4xl font-black leading-tight tracking-tight sm:text-6xl md:text-7xl">
             Share files with a<br />
             <span className="gradient-text">6-character code.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-base text-muted-foreground sm:text-lg">
-            Drop any file, get a transfer code, share it with anyone. Files self-destruct
-            when the timer runs out.
+            Drop any file, get a transfer code, share it with anyone. Files self-destruct when the
+            timer runs out.
           </p>
         </motion.div>
 
@@ -77,7 +77,7 @@ function Home() {
         </div>
       </main>
       <footer className="border-t border-border/50 py-8 text-center text-xs text-muted-foreground">
-        HMX Share · Anonymous transfers · No files stored beyond expiry
+        HMX Share · Anonymous ZIP transfers · Expiring codes
       </footer>
     </div>
   );
@@ -91,7 +91,7 @@ function ActionCard({
   accent,
   delay,
 }: {
-  to: string;
+  to: NonNullable<LinkProps["to"]>;
   icon: React.ReactNode;
   title: string;
   description: string;
@@ -132,9 +132,7 @@ function ActionCard({
 function Feature({ icon, title, text }: { icon: React.ReactNode; title: string; text: string }) {
   return (
     <div className="rounded-2xl glass p-5">
-      <div className="grid h-9 w-9 place-items-center rounded-lg bg-muted text-primary">
-        {icon}
-      </div>
+      <div className="grid h-9 w-9 place-items-center rounded-lg bg-muted text-primary">{icon}</div>
       <h4 className="mt-3 text-sm font-semibold">{title}</h4>
       <p className="mt-1 text-xs text-muted-foreground">{text}</p>
     </div>

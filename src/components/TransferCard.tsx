@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import {
   Copy,
   Link2,
@@ -13,10 +13,9 @@ import {
 import { toast } from "sonner";
 import { formatBytes, formatRemaining, EXPIRY_OPTIONS } from "@/lib/format";
 import { isExpired, shareLink, type TransferRow } from "@/lib/transfers";
+import { runWithSyncGuard } from "@/lib/transfer-actions";
 
-const LazyQRCode = lazy(() =>
-  import("qrcode.react").then((m) => ({ default: m.QRCodeSVG })),
-);
+const LazyQRCode = lazy(() => import("qrcode.react").then((m) => ({ default: m.QRCodeSVG })));
 
 export function TransferCard({
   transfer,
@@ -26,13 +25,30 @@ export function TransferCard({
 }: {
   transfer: TransferRow;
   now: number;
-  onDelete: (t: TransferRow) => void;
-  onExtend: (t: TransferRow, ms: number) => void;
+  onDelete: (t: TransferRow) => Promise<unknown> | void;
+  onExtend: (t: TransferRow, ms: number) => Promise<unknown> | void;
 }) {
   const [showQR, setShowQR] = useState(false);
   const [manage, setManage] = useState(false);
+  const [busyAction, setBusyAction] = useState<"delete" | "extend" | null>(null);
+  const [extendingMs, setExtendingMs] = useState<number | null>(null);
+  const busyRef = useRef(false);
   const expired = isExpired(transfer, now);
   const link = shareLink(transfer.transfer_code);
+
+  const runMutation = (
+    action: "delete" | "extend",
+    ms: number | null,
+    fn: () => Promise<unknown> | void,
+  ) =>
+    runWithSyncGuard(
+      busyRef,
+      (busy) => {
+        setBusyAction(busy ? action : null);
+        setExtendingMs(busy ? ms : null);
+      },
+      fn,
+    );
 
   const copy = async (text: string, label: string) => {
     try {
@@ -63,15 +79,11 @@ export function TransferCard({
             <FileIcon className="h-4 w-4 shrink-0 text-primary" />
             <p className="truncate text-sm font-semibold">{transfer.file_name}</p>
           </div>
-          <p className="mt-1 font-mono text-lg font-bold gradient-text">
-            {transfer.transfer_code}
-          </p>
+          <p className="mt-1 font-mono text-lg font-bold gradient-text">{transfer.transfer_code}</p>
         </div>
         <span
           className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${
-            expired
-              ? "bg-destructive/15 text-destructive"
-              : "bg-success/15 text-success"
+            expired ? "bg-destructive/15 text-destructive" : "bg-success/15 text-success"
           }`}
         >
           {expired ? "Expired" : "Active"}
@@ -79,7 +91,9 @@ export function TransferCard({
       </div>
 
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <span>{transfer.file_count} file{transfer.file_count === 1 ? "" : "s"}</span>
+        <span>
+          {transfer.file_count} file{transfer.file_count === 1 ? "" : "s"}
+        </span>
         <span>{formatBytes(transfer.file_size)}</span>
         <span className="inline-flex items-center gap-1">
           <DownloadCloud className="h-3.5 w-3.5" /> {transfer.download_count} downloads
@@ -93,13 +107,18 @@ export function TransferCard({
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
-        <Action onClick={() => copy(transfer.transfer_code, "Code")} icon={<Copy className="h-3.5 w-3.5" />}>
+        <Action
+          onClick={() => copy(transfer.transfer_code, "Code")}
+          icon={<Copy className="h-3.5 w-3.5" />}
+        >
           Copy Code
         </Action>
         <Action onClick={() => copy(link, "Link")} icon={<Link2 className="h-3.5 w-3.5" />}>
           Copy Link
         </Action>
-        <Action onClick={share} icon={<Share2 className="h-3.5 w-3.5" />}>Share</Action>
+        <Action onClick={share} icon={<Share2 className="h-3.5 w-3.5" />}>
+          Share
+        </Action>
         <Action onClick={() => setShowQR((v) => !v)} icon={<QrCode className="h-3.5 w-3.5" />}>
           QR Code
         </Action>
@@ -107,11 +126,14 @@ export function TransferCard({
           Manage
         </Action>
         <Action
-          onClick={() => onDelete(transfer)}
+          onClick={() => {
+            void runMutation("delete", null, () => onDelete(transfer));
+          }}
+          disabled={busyAction !== null}
           icon={<Trash2 className="h-3.5 w-3.5" />}
           danger
         >
-          Delete
+          {busyAction === "delete" ? "Deleting…" : "Delete"}
         </Action>
       </div>
 
@@ -133,25 +155,32 @@ export function TransferCard({
           <Row label="Expires" value={new Date(transfer.expires_at).toLocaleString()} />
           <Row
             label="Remaining"
-            value={expired ? "Expired" : formatRemaining(new Date(transfer.expires_at).getTime() - now)}
+            value={
+              expired ? "Expired" : formatRemaining(new Date(transfer.expires_at).getTime() - now)
+            }
           />
           <Row label="Downloads" value={`${transfer.download_count} (unlimited until expiry)`} />
           <Row label="Status" value={expired ? "Expired" : "Active"} />
 
-          <div>
-            <p className="mb-2 font-medium text-muted-foreground">Extend expiry</p>
-            <div className="flex flex-wrap gap-2">
-              {EXPIRY_OPTIONS.map((o) => (
-                <button
-                  key={o.value}
-                  onClick={() => onExtend(transfer, o.value)}
-                  className="rounded-lg border border-border/60 px-2.5 py-1.5 text-[11px] transition-colors hover:bg-muted"
-                >
-                  +{o.label}
-                </button>
-              ))}
+          {!expired && (
+            <div>
+              <p className="mb-2 font-medium text-muted-foreground">Extend expiry</p>
+              <div className="flex flex-wrap gap-2">
+                {EXPIRY_OPTIONS.map((o) => (
+                  <button
+                    key={o.value}
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                      void runMutation("extend", o.value, () => onExtend(transfer, o.value));
+                    }}
+                    className="rounded-lg border border-border/60 px-2.5 py-1.5 text-[11px] transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {extendingMs === o.value ? "Updating…" : `+${o.label}`}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </div>
@@ -172,16 +201,19 @@ function Action({
   icon,
   children,
   danger,
+  disabled,
 }: {
   onClick: () => void;
   icon: React.ReactNode;
   children: React.ReactNode;
   danger?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors [touch-action:manipulation] active:scale-95 ${
+      disabled={disabled}
+      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors [touch-action:manipulation] active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${
         danger
           ? "border-destructive/40 text-destructive hover:bg-destructive/10"
           : "border-border/60 text-muted-foreground hover:bg-muted hover:text-foreground"

@@ -1,8 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Loader2, MailCheck } from "lucide-react";
 import { AuthShell, fieldCls, primaryBtnCls } from "@/components/AuthShell";
 import { supabase } from "@/integrations/supabase/client";
+import { validateEmail } from "@/lib/auth-helpers";
 
 export const Route = createFileRoute("/forgot-password")({
   head: () => ({
@@ -19,6 +20,7 @@ export const Route = createFileRoute("/forgot-password")({
 });
 
 function ForgotPasswordPage() {
+  const emailId = useId();
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -27,9 +29,10 @@ function ForgotPasswordPage() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!/^\S+@\S+\.\S+$/.test(email)) return setError("Enter a valid email address.");
+    const emailErr = validateEmail(email);
+    if (emailErr) return setError(emailErr);
     setBusy(true);
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo: `${window.location.origin}/reset-password`,
     });
     setBusy(false);
@@ -39,7 +42,11 @@ function ForgotPasswordPage() {
 
   return (
     <AuthShell
-      title={<>Forgot <span className="gradient-text">password?</span></>}
+      title={
+        <>
+          Forgot <span className="gradient-text">password?</span>
+        </>
+      }
       subtitle="We'll email you a secure reset link."
       footer={
         <Link to="/signin" className="font-semibold text-primary hover:underline">
@@ -53,16 +60,21 @@ function ForgotPasswordPage() {
             <MailCheck className="h-7 w-7" />
           </div>
           <p>
-            If an account exists for{" "}
-            <span className="font-semibold text-foreground">{email}</span>, a reset link is on its
-            way.
+            If an account exists for <span className="font-semibold text-foreground">{email}</span>,
+            a reset link is on its way.
           </p>
         </div>
       ) : (
         <form onSubmit={submit} className="space-y-4">
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Email</label>
+            <label
+              htmlFor={emailId}
+              className="mb-1.5 block text-xs font-medium text-muted-foreground"
+            >
+              Email
+            </label>
             <input
+              id={emailId}
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
