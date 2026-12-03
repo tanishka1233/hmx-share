@@ -88,7 +88,36 @@ All test users and test transfer rows created during verification were deleted; 
 
 **Exact live blocker still open:** anonymous-first *live* upload/download cannot run because `SUPABASE_SERVICE_ROLE_KEY` is not present in the runtime. It must be set as a **server-only** environment variable (Vercel project environment variables for the deployed runtime, and `.env.local` for local runs) using the existing project's `service_role` secret key from Supabase Dashboard → Project Settings → API. It must never be prefixed with `VITE_` or committed. After it is set, restart the app and rerun the live upload/download matrix; no value was printed or written to Git here.
 
-## 7. Outstanding blockers
+## 7. Exact status matrix (PASS / BLOCKED / NOT TESTED)
+
+Detailed procedure and configuration steps: `docs/PHASE_1_LIVE_TEST_PROCEDURE.md`.
+
+| Item | Status | Exact basis |
+|---|---|---|
+| Existing Supabase integration (schema, bucket, policies, functions) | **PASS** | MCP inspection + post-migration SQL verification on `lcqlvichipozynepubnn` |
+| Migrations applied and recorded | **PASS** | 7 migrations listed in Section 2 |
+| `SUPABASE_SERVICE_ROLE_KEY` in runtime | **BLOCKED** | Not present locally; must be set as a server-only env var from Supabase Dashboard → API (never `VITE_`) |
+| Local private `.env.local` usable without committing secrets | **PASS** | Gitignored; public config + 256-bit `UPLOAD_TICKET_SECRET` / `EXPIRE_HOOK_SECRET`; no service-role key yet |
+| `UPLOAD_TICKET_SECRET` / `EXPIRE_HOOK_SECRET` securely configured | **PASS (local)** | 64-hex values, server-only code paths only, not committed; hosting env **NOT TESTED** |
+| Anonymous upload (code/unit) | **PASS** | No auth middleware; anonymous lifecycle tests + new anonymous-first tests |
+| Anonymous upload (live signed upload) | **NOT TESTED / BLOCKED** | Requires service-role key and running server |
+| Anonymous download (code/DB) | **PASS** | Public route/functions; DB/RPC lookup verified |
+| Anonymous download (live signed download) | **NOT TESTED / BLOCKED** | Requires service-role key and running server |
+| Repeated downloads (DB/RPC) | **PASS** | 40 increments, no cutoff; live repeated downloads **NOT TESTED** |
+| 50 MiB limit + 413 | **PASS (unit/DB)** | Exact CHECK constraint + unit classification; live 413 **NOT TESTED** |
+| Auth signup + profile trigger | **PASS** | One successful live signup created one profile; data cleaned |
+| Auth login / session restore / logout | **BLOCKED** | `429 over_email_send_rate_limit` prevented obtaining a session token |
+| Password recovery HTTP endpoint | **PASS (HTTP 200)** | Email delivery **NOT TESTED**; built-in SMTP hourly limit identified as 429 cause |
+| Expiry cleanup auth logic | **PASS (unit)** | 401/405/500/200 paths covered; live endpoint **NOT TESTED** |
+| Expiry cron scheduling | **BLOCKED** | No deployment; `pg_cron` available but not installed; no owner approval |
+| UI / 360px / keyboard / drag-and-drop | **NOT TESTED** | No browser runner or public deployment |
+| Automated tests | **PASS** | 43/43, 12 suites |
+| TypeScript / scoped ESLint | **PASS** | 0 errors / 1 pre-existing warning |
+| Linux Vite production build | **PASS (CI)** | Gate 12C on `ubuntu-latest` |
+| GitHub Gates 12A / 12B / 12C | **PASS** | Run `47065055926` |
+| PR merge / deployment / Phase 2 | **BLOCKED** | Not requested; PR intentionally open |
+
+## 8. Outstanding blockers
 
 1. Owner supplies `SUPABASE_SERVICE_ROLE_KEY` in the server-side environment; then run live upload/download/expiry E2E.
 2. Login/session/logout and password-reset email verification after the Supabase email rate limit resets.
