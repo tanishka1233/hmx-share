@@ -44,13 +44,31 @@ function validateCodeInput(input: unknown): { code: string } {
 
 export const initTransferUploadFn = createServerFn({ method: "POST" })
   .validator(
-    (input: { fileName: string; fileSize: number; fileCount: number; expiryMs: number }) => {
+    (input: {
+      fileName: string;
+      fileSize: number;
+      fileCount: number;
+      expiryMs: number;
+      transferType?: "original_file" | "zip_archive";
+      fileType?: string;
+    }) => {
       const obj = assertRecord(input);
+      const transferType =
+        obj.transferType === undefined
+          ? undefined
+          : obj.transferType === "original_file" || obj.transferType === "zip_archive"
+            ? obj.transferType
+            : (() => {
+                throw new Error("Invalid transferType.");
+              })();
       return {
         fileName: assertNonEmptyString(obj, "fileName", 255),
         fileSize: assertFiniteNumber(obj, "fileSize"),
         fileCount: assertFiniteNumber(obj, "fileCount"),
         expiryMs: assertFiniteNumber(obj, "expiryMs"),
+        transferType,
+        fileType:
+          obj.fileType === undefined ? undefined : assertNonEmptyString(obj, "fileType", 255),
       };
     },
   )

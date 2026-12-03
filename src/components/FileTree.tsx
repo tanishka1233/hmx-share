@@ -7,10 +7,12 @@ function Node({
   node,
   depth,
   onRemoveFile,
+  onRemoveDir,
 }: {
   node: TreeNode;
   depth: number;
   onRemoveFile?: (path: string) => void;
+  onRemoveDir?: (path: string) => void;
 }) {
   const [open, setOpen] = useState(depth === 0);
   return (
@@ -42,6 +44,19 @@ function Node({
           </div>
         )}
         <span className="shrink-0 text-muted-foreground/70">{formatBytes(node.size)}</span>
+        {node.isDir && depth === 0 && onRemoveDir && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveDir(node.path);
+            }}
+            aria-label={`Remove folder ${node.name}`}
+            className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
         {!node.isDir && onRemoveFile && (
           <button
             type="button"
@@ -59,7 +74,13 @@ function Node({
       {node.isDir && open && node.children.length > 0 && (
         <ul>
           {node.children.map((c) => (
-            <Node key={c.path} node={c} depth={depth + 1} onRemoveFile={onRemoveFile} />
+            <Node
+              key={c.path}
+              node={c}
+              depth={depth + 1}
+              onRemoveFile={onRemoveFile}
+              onRemoveDir={onRemoveDir}
+            />
           ))}
         </ul>
       )}
@@ -70,14 +91,22 @@ function Node({
 export function FileTree({
   nodes,
   onRemoveFile,
+  onRemoveDir,
 }: {
   nodes: TreeNode[];
   onRemoveFile?: (path: string) => void;
+  onRemoveDir?: (path: string) => void;
 }) {
   return (
     <ul className="max-h-64 overflow-auto rounded-xl border border-border/60 bg-background/40 py-1 text-xs">
       {nodes.map((n) => (
-        <Node key={n.path} node={n} depth={0} onRemoveFile={onRemoveFile} />
+        <Node
+          key={n.path}
+          node={n}
+          depth={0}
+          onRemoveFile={onRemoveFile}
+          onRemoveDir={onRemoveDir}
+        />
       ))}
     </ul>
   );

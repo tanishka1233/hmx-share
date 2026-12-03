@@ -39,7 +39,7 @@ export function classifyUploadError(err: unknown, maxBytes: number): string {
     lower.includes("limit is")
   ) {
     const mb = Math.round(maxBytes / (1024 * 1024));
-    return `Upload rejected (413): ZIP exceeds the ${mb} MB limit. Remove some files or choose a smaller folder and try again.`;
+    return `Upload rejected (413): the file exceeds the ${mb} MB limit. Remove some files or choose a smaller folder and try again.`;
   }
 
   if (

@@ -54,6 +54,7 @@ interface MockTransferRow {
   file_name: string;
   file_size: number;
   file_type: string | null;
+  transfer_type: string;
   storage_path: string;
   created_at: string;
   expires_at: string;
@@ -163,6 +164,7 @@ class InMemorySupabaseBackend {
                 download_count: hit.download_count,
                 file_count: hit.file_count,
                 is_manifest: hit.file_type === "application/x-hmx-manifest",
+                transfer_type: hit.transfer_type,
               },
             ],
             error: null,
@@ -207,6 +209,7 @@ class InMemorySupabaseBackend {
               file_name: String(p.file_name),
               file_size: size,
               file_type: (p.file_type as string) ?? null,
+              transfer_type: (p.transfer_type as string) ?? "zip_archive",
               storage_path: String(p.storage_path),
               created_at: new Date().toISOString(),
               expires_at: String(p.expires_at),
@@ -554,6 +557,139 @@ describe("Phase 0: Upload ticket, pending lifecycle & cancellation", () => {
     assert.equal(sweep.deletedTransfers, 1);
     assert.equal(backend.bucketObjects.has(init.path), false);
     assert.equal(backend.rows[0].status, "deleted");
+  });
+});
+
+describe("Phase 0: Smart upload original-file transfers", () => {
+  it("uploads one JPEG without a ZIP and serves repeated downloads with the original name and MIME type", async () => {
+    const init = await initTransferUploadServer({
+      fileName: "holiday.jpg",
+      fileSize: 1234,
+      fileCount: 1,
+      expiryMs: 3600_000,
+      transferType: "original_file",
+      fileType: "image/jpeg",
+    });
+
+    assert.equal(backend.rows[0].transfer_type, "original_file");
+    assert.equal(backend.rows[0].file_name, "holiday.jpg");
+    assert.equal(backend.rows[0].file_type, "image/jpeg");
+    assert.ok(init.path.endsWith("/holiday.jpg"));
+
+    backend.bucketObjects.set(init.path, { size: 1234, data: new Uint8Array(1234) });
+    await completeTransferUploadServer(init.uploadTicket);
+
+    const info = await lookupTransferByCodeServer(init.code);
+    assert.equal(info?.transfer_type, "original_file");
+    assert.equal(info?.file_name, "holiday.jpg");
+
+    const first = await prepareTransferDownloadServer(init.code);
+    assert.equal(first.mode, "direct");
+    if (first.mode === "direct") {
+      assert.equal(first.fileName, "holiday.jpg");
+      assert.equal(first.contentType, "image/jpeg");
+      assert.equal(first.transferType, "original_file");
+      assert.ok(first.url.includes("download=holiday.jpg"));
+    }
+
+    const second = await prepareTransferDownloadServer(init.code);
+    assert.equal(second.mode, "direct");
+    assert.equal(backend.bucketObjects.has(init.path), true);
+    assert.equal(backend.rows[0].download_count, 2);
+
+    const preview = await getTransferPreviewUrlServer(init.code);
+    assert.ok(preview.url.includes(init.path));
+  });
+
+  it("keeps a .zip selected as an individual file unchanged (explicit type, not filename inference)", async () => {
+    const init = await initTransferUploadServer({
+      fileName: "already-packed.zip",
+      fileSize: 2048,
+      fileCount: 1,
+      expiryMs: 3600_000,
+      transferType: "original_file",
+      fileType: "application/zip",
+    });
+
+    assert.equal(backend.rows[0].transfer_type, "original_file");
+    assert.equal(backend.rows[0].file_name, "already-packed.zip");
+    assert.ok(init.path.endsWith("/already-packed.zip"));
+
+    backend.bucketObjects.set(init.path, { size: 2048, data: new Uint8Array(2048) });
+    await completeTransferUploadServer(init.uploadTicket);
+
+    const prep = await prepareTransferDownloadServer(init.code);
+    assert.equal(prep.mode, "direct");
+    if (prep.mode === "direct") {
+      assert.equal(prep.transferType, "original_file");
+      assert.equal(prep.fileName, "already-packed.zip");
+      assert.equal(prep.contentType, "application/zip");
+    }
+  });
+
+  it("enforces the 50 MB limit against the original file on init and completion", async () => {
+    await assert.rejects(
+      () =>
+        initTransferUploadServer({
+          fileName: "huge.pdf",
+          fileSize: MAX_UPLOAD_BYTES + 1,
+          fileCount: 1,
+          expiryMs: 3600_000,
+          transferType: "original_file",
+          fileType: "application/pdf",
+        }),
+      /50 MB/,
+    );
+
+    const init = await initTransferUploadServer({
+      fileName: "just-under.pdf",
+      fileSize: 1024,
+      fileCount: 1,
+      expiryMs: 3600_000,
+      transferType: "original_file",
+      fileType: "application/pdf",
+    });
+    backend.bucketObjects.set(init.path, { size: 2048, data: new Uint8Array(2048) });
+    await assert.rejects(() => completeTransferUploadServer(init.uploadTicket), /did not match/);
+    assert.equal(backend.rows[0].status, "deleted");
+  });
+
+  it("keeps legacy ZIP transfers downloadable through the zip_archive default", async () => {
+    const init = await initTransferUploadServer({
+      fileName: "legacy-bundle.zip",
+      fileSize: 4096,
+      fileCount: 5,
+      expiryMs: 3600_000,
+    });
+    assert.equal(backend.rows[0].transfer_type, "zip_archive");
+    assert.equal(backend.rows[0].file_type, "application/zip");
+    backend.bucketObjects.set(init.path, { size: 4096, data: new Uint8Array(4096) });
+    await completeTransferUploadServer(init.uploadTicket);
+
+    const prep = await prepareTransferDownloadServer(init.code);
+    assert.equal(prep.mode, "direct");
+    if (prep.mode === "direct") {
+      assert.equal(prep.transferType, "zip_archive");
+      assert.equal(prep.fileName, "legacy-bundle.zip");
+      assert.equal(prep.contentType, "application/zip");
+    }
+    await assert.rejects(() => getTransferPreviewUrlServer(init.code), /ZIP archives/);
+  });
+
+  it("rejects an unknown transferType in the server-function validator", async () => {
+    await assert.rejects(
+      () =>
+        initTransferUploadFn({
+          data: {
+            fileName: "x.jpg",
+            fileSize: 10,
+            fileCount: 1,
+            expiryMs: 600_000,
+            transferType: "malware" as unknown as "original_file",
+          },
+        }),
+      /Invalid transferType/,
+    );
   });
 });
 

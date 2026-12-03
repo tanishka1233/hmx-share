@@ -84,6 +84,7 @@ export type Database = {
           status: string
           storage_path: string
           transfer_code: string
+          transfer_type: string
           uploader_ip: string | null
           user_id: string | null
         }
@@ -99,6 +100,7 @@ export type Database = {
           status?: string
           storage_path: string
           transfer_code: string
+          transfer_type?: string
           uploader_ip?: string | null
           user_id?: string | null
         }
@@ -114,6 +116,7 @@ export type Database = {
           status?: string
           storage_path?: string
           transfer_code?: string
+          transfer_type?: string
           uploader_ip?: string | null
           user_id?: string | null
         }

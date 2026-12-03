@@ -9,6 +9,18 @@ export const TRANSFER_CODE_REGEX = /^HMX-[A-HJ-NP-Z2-9]{6}$/;
 
 export const ALLOWED_EXPIRY_MS = new Set<number>(EXPIRY_OPTIONS.map((o) => o.value));
 
+export const TRANSFER_TYPES = ["original_file", "zip_archive"] as const;
+export type TransferType = (typeof TRANSFER_TYPES)[number];
+export const DEFAULT_TRANSFER_TYPE: TransferType = "zip_archive";
+
+/**
+ * Explicit transfer type is stored in the database. It must never be inferred
+ * from the filename, because a user may upload a `.zip` as an original file.
+ */
+export function normalizeTransferType(value: unknown): TransferType {
+  return value === "original_file" ? "original_file" : "zip_archive";
+}
+
 export function normalizeTransferCode(raw: string): string {
   const cleaned = raw.trim().toUpperCase().replace(/\s+/g, "");
   if (cleaned.startsWith("HMX-")) return cleaned;
@@ -64,6 +76,34 @@ export function sanitizeStorageZipName(name: string, fallback = "hmx-transfer.zi
     .slice(0, 120);
   const safe = base || fallback;
   return safe.toLowerCase().endsWith(".zip") ? safe : `${safe}.zip`;
+}
+
+/**
+ * Storage key for original-file transfers. Keeps the real extension (a JPEG
+ * stays `.jpg`, a PDF stays `.pdf`, and a selected `.zip` remains unchanged)
+ * while still restricting the key to inert characters.
+ */
+export function sanitizeStorageObjectName(name: string, fallback = "hmx-transfer"): string {
+  const base = stripControlChars(name)
+    .replace(/[\\/]/g, "_")
+    .replace(/[^a-zA-Z0-9._ -]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[._-]+/, "")
+    .slice(0, 120)
+    .trim();
+  return base || fallback;
+}
+
+const MIME_TYPE_REGEX = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+/** Normalizes a browser-provided MIME type; invalid or missing values are treated as binary. */
+export function sanitizeContentType(value: unknown): string {
+  if (typeof value !== "string") return "application/octet-stream";
+  const cleaned = stripControlChars(value).trim().toLowerCase();
+  if (!cleaned || cleaned.length > 128 || !MIME_TYPE_REGEX.test(cleaned)) {
+    return "application/octet-stream";
+  }
+  return cleaned;
 }
 
 /**

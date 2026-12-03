@@ -6,6 +6,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { fileStoragePath, type TransferManifest } from "./folder-transfer";
 import {
   ALLOWED_EXPIRY_MS,
+  DEFAULT_TRANSFER_TYPE,
   MAX_EXTENSION_FROM_NOW_MS,
   MAX_UPLOAD_BYTES,
   PENDING_UPLOAD_TTL_MS,
@@ -13,8 +14,12 @@ import {
   computeBoundedSignedUrlTtl,
   isValidTransferCode,
   normalizeTransferCode,
+  normalizeTransferType,
+  sanitizeContentType,
   sanitizeDownloadFileName,
+  sanitizeStorageObjectName,
   sanitizeStorageZipName,
+  type TransferType,
 } from "./transfer-security";
 
 export interface PublicTransferInfo {
@@ -28,6 +33,7 @@ export interface PublicTransferInfo {
   download_count: number;
   file_count: number;
   is_manifest: boolean;
+  transfer_type: TransferType | null;
 }
 
 export interface UploadTicketPayload {
@@ -45,6 +51,8 @@ export interface InitUploadInput {
   fileSize: number;
   fileCount: number;
   expiryMs: number;
+  transferType?: TransferType | string;
+  fileType?: string;
 }
 
 export interface InitUploadResult {
@@ -67,6 +75,8 @@ export type PrepareDownloadResult =
       url: string;
       fileName: string;
       fileSize: number;
+      contentType: string;
+      transferType: TransferType;
       expiresInSeconds: number;
       downloadCount: number;
     }
@@ -74,6 +84,8 @@ export type PrepareDownloadResult =
       mode: "manifest";
       fileName: string;
       fileSize: number;
+      contentType: "application/zip";
+      transferType: "zip_archive";
       expiresInSeconds: number;
       downloadCount: number;
       files: Array<{
@@ -262,7 +274,7 @@ export async function initTransferUploadServer(input: InitUploadInput): Promise<
     input.fileSize <= 0 ||
     input.fileSize > MAX_UPLOAD_BYTES
   ) {
-    throw new Error("ZIP archive must be between 1 byte and 50 MB.");
+    throw new Error("Upload must be between 1 byte and 50 MB.");
   }
 
   if (!Number.isInteger(input.fileCount) || input.fileCount < 1 || input.fileCount > 50_000) {
@@ -274,27 +286,39 @@ export async function initTransferUploadServer(input: InitUploadInput): Promise<
   }
 
   const userId = await getOptionalAuthenticatedUserId();
-  const displayName = sanitizeDownloadFileName(input.fileName, "hmx-transfer.zip");
-  const safeDisplayZipName = displayName.toLowerCase().endsWith(".zip")
-    ? displayName
-    : `${displayName}.zip`;
-  const storageZipName = sanitizeStorageZipName(safeDisplayZipName);
+  const transferType = normalizeTransferType(input.transferType ?? DEFAULT_TRANSFER_TYPE);
+  const isOriginalFile = transferType === "original_file";
+
+  // ZIP transfers always advertise a .zip display name. Original-file transfers
+  // keep the exact filename and extension the uploader selected.
+  const fallbackName = isOriginalFile ? "hmx-transfer" : "hmx-transfer.zip";
+  const sanitizedDisplayName = sanitizeDownloadFileName(input.fileName, fallbackName);
+  const displayName = isOriginalFile
+    ? sanitizedDisplayName
+    : sanitizedDisplayName.toLowerCase().endsWith(".zip")
+      ? sanitizedDisplayName
+      : `${sanitizedDisplayName}.zip`;
+  const storageObjectName = isOriginalFile
+    ? sanitizeStorageObjectName(displayName)
+    : sanitizeStorageZipName(displayName);
+  const contentType = isOriginalFile ? sanitizeContentType(input.fileType) : "application/zip";
 
   const { data: codeData, error: codeErr } = await supabaseAdmin.rpc("generate_transfer_code");
   if (codeErr || !codeData) {
     throw new Error("Could not generate transfer code.");
   }
   const code = String(codeData);
-  const storagePath = `${code}/${storageZipName}`;
+  const storagePath = `${code}/${storageObjectName}`;
   const pendingExpiresAt = new Date(Date.now() + PENDING_UPLOAD_TTL_MS).toISOString();
 
   const { data: created, error: insertErr } = await supabaseAdmin
     .from("transfers")
     .insert({
       transfer_code: code,
-      file_name: safeDisplayZipName,
+      file_name: displayName,
       file_size: input.fileSize,
-      file_type: "application/zip",
+      file_type: contentType,
+      transfer_type: transferType,
       storage_path: storagePath,
       expires_at: pendingExpiresAt,
       status: "pending",
@@ -368,13 +392,13 @@ export async function completeTransferUploadServer(
     throw new Error("This upload session is no longer valid.");
   }
 
-  // Verify the ZIP actually landed in private Storage and matches the validated size <= 50 MB
+  // Verify the uploaded object actually landed in private Storage and matches the validated size <= 50 MB
   const { data: info, error: infoErr } = await supabaseAdmin.storage
     .from("transfers")
     .info(row.storage_path);
 
   if (infoErr || !info) {
-    throw new Error("Uploaded ZIP file was not found in storage.");
+    throw new Error("Uploaded file was not found in storage.");
   }
 
   const actualSize = typeof info.size === "number" ? info.size : Number(info.size ?? 0);
@@ -389,7 +413,7 @@ export async function completeTransferUploadServer(
       )
       .eq("id", row.id)
       .eq("status", "pending");
-    throw new Error("Uploaded ZIP exceeds the 50 MB limit.");
+    throw new Error("Uploaded file exceeds the 50 MB limit.");
   }
 
   if (actualSize !== row.file_size) {
@@ -403,7 +427,7 @@ export async function completeTransferUploadServer(
       )
       .eq("id", row.id)
       .eq("status", "pending");
-    throw new Error("Uploaded ZIP size did not match the initialized upload.");
+    throw new Error("Uploaded file size did not match the initialized upload.");
   }
 
   const expiresAt = new Date(Date.now() + ticket.expiryMs).toISOString();
@@ -520,7 +544,9 @@ export async function prepareTransferDownloadServer(
 
   const { data: row, error: fetchErr } = await supabaseAdmin
     .from("transfers")
-    .select("id, transfer_code, file_name, file_size, file_type, storage_path, expires_at, status")
+    .select(
+      "id, transfer_code, file_name, file_size, file_type, transfer_type, storage_path, expires_at, status",
+    )
     .eq("transfer_code", code)
     .maybeSingle();
 
@@ -536,6 +562,13 @@ export async function prepareTransferDownloadServer(
   const isManifest =
     row.file_type === "application/x-hmx-manifest" ||
     row.storage_path.endsWith("/__hmx_manifest.json");
+
+  // Legacy rows created before explicit transfer_type existed are ZIP archives.
+  const transferType: TransferType = isManifest
+    ? "zip_archive"
+    : row.transfer_type === "original_file"
+      ? "original_file"
+      : "zip_archive";
 
   const { data: objectExists, error: existsErr } = await supabaseAdmin.storage
     .from("transfers")
@@ -554,7 +587,7 @@ export async function prepareTransferDownloadServer(
 
   const safeName = sanitizeDownloadFileName(
     row.file_name,
-    isManifest ? "hmx-bundle.zip" : "hmx-transfer.zip",
+    transferType === "original_file" ? "hmx-transfer" : "hmx-bundle.zip",
   );
 
   if (isManifest) {
@@ -593,6 +626,8 @@ export async function prepareTransferDownloadServer(
       mode: "manifest",
       fileName: safeName,
       fileSize: row.file_size,
+      contentType: "application/zip",
+      transferType: "zip_archive",
       expiresInSeconds: ttlSeconds,
       downloadCount: nextCount,
       files,
@@ -614,6 +649,10 @@ export async function prepareTransferDownloadServer(
     url: signed.signedUrl,
     fileName: safeName,
     fileSize: row.file_size,
+    contentType:
+      row.file_type ??
+      (transferType === "original_file" ? "application/octet-stream" : "application/zip"),
+    transferType,
     expiresInSeconds: ttlSeconds,
     downloadCount: nextCount,
   };
@@ -633,7 +672,7 @@ export async function getTransferPreviewUrlServer(rawCode: string): Promise<{ ur
 
   const { data: row } = await supabaseAdmin
     .from("transfers")
-    .select("storage_path, file_type, file_name, file_count, status, expires_at")
+    .select("storage_path, file_type, file_name, file_count, transfer_type, status, expires_at")
     .eq("transfer_code", code)
     .maybeSingle();
 
@@ -648,7 +687,15 @@ export async function getTransferPreviewUrlServer(rawCode: string): Promise<{ ur
 
   const type = (row.file_type ?? "").toLowerCase();
   const ext = row.file_name.toLowerCase().split(".").pop() ?? "";
-  if (row.file_count > 1 || type.includes("zip") || ext === "zip") {
+  // Explicit transfer_type is authoritative. The filename/file_count heuristic
+  // only remains as a fallback for any row created before the column existed.
+  const isZipArchive =
+    row.transfer_type === "original_file"
+      ? false
+      : row.transfer_type === "zip_archive"
+        ? true
+        : row.file_count > 1 || type.includes("zip") || ext === "zip";
+  if (isZipArchive) {
     throw new Error("Preview is not available for ZIP archives.");
   }
 
