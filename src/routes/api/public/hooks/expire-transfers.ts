@@ -11,10 +11,14 @@ function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string,
   });
 }
 
+type ExpireRouteOptions = Parameters<
+  ReturnType<typeof createFileRoute<"/api/public/hooks/expire-transfers">>
+>[0];
+
 export const Route = createFileRoute("/api/public/hooks/expire-transfers")({
   server: {
     handlers: {
-      POST: async ({ request }) => {
+      POST: async ({ request }: { request: Request }) => {
         const expectedSecret = process.env.EXPIRE_HOOK_SECRET?.trim();
         if (!expectedSecret) {
           console.error("[expire-transfers] EXPIRE_HOOK_SECRET is not configured");
@@ -41,4 +45,4 @@ export const Route = createFileRoute("/api/public/hooks/expire-transfers")({
         jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "POST" }),
     },
   },
-});
+} as ExpireRouteOptions);

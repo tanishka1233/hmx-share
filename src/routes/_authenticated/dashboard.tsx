@@ -64,7 +64,6 @@ function DashboardPage() {
           to="/download"
           icon={<Download className="h-5 w-5" />}
           label="Download Files"
-          search
         />
       </div>
 
@@ -122,17 +121,14 @@ function QuickAction({
   to,
   icon,
   label,
-  search,
 }: {
   to: NonNullable<LinkProps["to"]>;
   icon: React.ReactNode;
   label: string;
-  search?: boolean;
 }) {
   return (
     <Link
       to={to}
-      {...(search ? { search: { code: undefined } } : {})}
       className="flex items-center gap-3 rounded-2xl glass p-5 transition-all [touch-action:manipulation] hover:border-primary/40 active:scale-[0.98]"
     >
       <span className="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-[oklch(0.72_0.19_285)] to-[oklch(0.78_0.16_200)] text-primary-foreground">
