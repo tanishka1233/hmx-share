@@ -1005,10 +1005,17 @@ describe("Phase 0: SQL migration & static security invariants", () => {
     assert.match(sql, /ESCAPE '\\'/);
     assert.doesNotMatch(sql, /rls_auto_enable/);
 
-    // Ensure .env uses new project, excludes secrets, is gitignored, and .env.example uses placeholders only
+    // Ensure .env keeps a consistent project ref, excludes secrets, is gitignored,
+    // and .env.example uses placeholders only. The project ref itself is environment-specific.
     const envText = fs.readFileSync(path.join(repoRoot, ".env"), "utf8");
-    assert.match(envText, /lcqlvichipozynepubnn/);
-    assert.doesNotMatch(envText, /afgfldczcbozhvooghzd/);
+    const projectIdMatch = envText.match(/^SUPABASE_PROJECT_ID="([^"]+)"$/m);
+    assert.ok(projectIdMatch, ".env must define SUPABASE_PROJECT_ID");
+    const projectId = projectIdMatch[1];
+    assert.match(envText, new RegExp(`^VITE_SUPABASE_PROJECT_ID="${projectId}"$`, "m"));
+    assert.match(
+      envText,
+      new RegExp(`^VITE_SUPABASE_URL="https://${projectId}\\.supabase\\.co"$`, "m"),
+    );
     assert.doesNotMatch(envText, /SERVICE_ROLE|EXPIRE_HOOK_SECRET|UPLOAD_TICKET_SECRET/);
 
     const gitignoreText = fs.readFileSync(path.join(repoRoot, ".gitignore"), "utf8");
