@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { getRequest } from "@tanstack/react-start/server";
+import { createServerOnlyFn } from "@tanstack/react-start";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Database } from "@/integrations/supabase/types";
 import { fileStoragePath, type TransferManifest } from "./folder-transfer";
@@ -88,9 +88,14 @@ const uploadInitLimiter = new SlidingWindowRateLimiter(30, 60_000);
 const lookupLimiter = new SlidingWindowRateLimiter(100, 60_000);
 const downloadLimiter = new SlidingWindowRateLimiter(120, 60_000);
 
-function getClientIp(): string {
+const readServerRequest = createServerOnlyFn(async () => {
+  const { getRequest } = await import("@tanstack/react-start/server");
+  return getRequest();
+});
+
+async function getClientIp(): Promise<string> {
   try {
-    const req = getRequest();
+    const req = await readServerRequest();
     if (!req?.headers) return "unknown";
     const cf = req.headers.get("cf-connecting-ip");
     if (cf) return cf.trim();
@@ -213,7 +218,7 @@ function createSupabaseAuthFetch(supabaseKey: string): typeof fetch {
 }
 
 async function getOptionalAuthenticatedUserId(): Promise<string | null> {
-  const req = getRequest();
+  const req = await readServerRequest();
   const authHeader = req?.headers?.get("authorization");
   if (!authHeader) return null;
   if (!authHeader.startsWith("Bearer ")) {
@@ -246,7 +251,7 @@ async function getOptionalAuthenticatedUserId(): Promise<string | null> {
 }
 
 export async function initTransferUploadServer(input: InitUploadInput): Promise<InitUploadResult> {
-  const ip = getClientIp();
+  const ip = await getClientIp();
   const rate = uploadInitLimiter.check(ip);
   if (!rate.allowed) {
     throw new Error(`Too many upload requests. Please wait ${rate.retryAfterSeconds}s.`);
@@ -478,7 +483,7 @@ type RpcClient = {
 export async function lookupTransferByCodeServer(
   rawCode: string,
 ): Promise<PublicTransferInfo | null> {
-  const ip = getClientIp();
+  const ip = await getClientIp();
   const rate = lookupLimiter.check(ip);
   if (!rate.allowed) {
     throw new Error(`Too many lookup attempts. Please wait ${rate.retryAfterSeconds}s.`);
@@ -502,7 +507,7 @@ export async function lookupTransferByCodeServer(
 export async function prepareTransferDownloadServer(
   rawCode: string,
 ): Promise<PrepareDownloadResult> {
-  const ip = getClientIp();
+  const ip = await getClientIp();
   const rate = downloadLimiter.check(ip);
   if (!rate.allowed) {
     throw new Error(`Too many download requests. Please wait ${rate.retryAfterSeconds}s.`);
@@ -615,7 +620,7 @@ export async function prepareTransferDownloadServer(
 }
 
 export async function getTransferPreviewUrlServer(rawCode: string): Promise<{ url: string }> {
-  const ip = getClientIp();
+  const ip = await getClientIp();
   const rate = lookupLimiter.check(ip);
   if (!rate.allowed) {
     throw new Error(`Too many preview requests. Please wait ${rate.retryAfterSeconds}s.`);

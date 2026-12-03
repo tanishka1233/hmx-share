@@ -87,6 +87,7 @@ registerHooks({
         format: "module",
         shortCircuit: true,
         source: `
+          export function createServerOnlyFn(fn) { return fn; }
           export function createServerFn() {
             const state = { validate: null };
             const chain = {
