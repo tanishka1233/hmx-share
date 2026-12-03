@@ -29,9 +29,9 @@ export const Route = createFileRoute("/download")({
   head: () => ({
     meta: [
       { title: "Download — HMX Share" },
-      { name: "description", content: "Enter a transfer code to download the shared ZIP." },
+      { name: "description", content: "Enter a transfer code to download the shared file or ZIP." },
       { property: "og:title", content: "Download — HMX Share" },
-      { property: "og:description", content: "Enter a transfer code to download the ZIP file." },
+      { property: "og:description", content: "Enter a transfer code to download the shared file." },
     ],
   }),
   validateSearch: (s: Record<string, unknown>) => ({
@@ -43,9 +43,11 @@ export const Route = createFileRoute("/download")({
 type PreviewKind = "image" | "video" | "pdf";
 
 function getPreviewKind(transfer: PublicTransferInfo): PreviewKind | null {
-  if (transfer.is_manifest || transfer.file_type === MANIFEST_TYPE || transfer.file_count > 1) {
-    return null;
-  }
+  if (transfer.is_manifest || transfer.file_type === MANIFEST_TYPE) return null;
+  // Explicit type wins: a single original .jpg is previewable, a ZIP archive is not.
+  // The file_count check only applies to legacy rows without an explicit type.
+  if (transfer.transfer_type === "zip_archive") return null;
+  if (!transfer.transfer_type && transfer.file_count > 1) return null;
   const type = (transfer.file_type ?? "").toLowerCase();
   const ext = transfer.file_name.toLowerCase().split(".").pop() ?? "";
   if (type.includes("zip") || ext === "zip") return null;
@@ -233,7 +235,7 @@ function DownloadPage() {
           Enter a <span className="gradient-text">transfer code</span>
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Codes look like <span className="font-mono">HMX-8D4KQ2</span>.
+          Codes start with <span className="font-mono">HMX-</span> followed by 6 characters.
         </p>
 
         <form
@@ -294,7 +296,12 @@ function DownloadPage() {
                 <p className="truncate text-lg font-semibold">{transfer.file_name}</p>
                 <p className="text-xs text-muted-foreground">
                   {formatBytes(transfer.file_size)} · {transfer.file_count} file
-                  {transfer.file_count === 1 ? "" : "s"} · {transfer.file_type || "application/zip"}
+                  {transfer.file_count === 1 ? "" : "s"} ·{" "}
+                  {transfer.transfer_type === "original_file"
+                    ? "original file"
+                    : transfer.transfer_type === "zip_archive"
+                      ? "ZIP archive"
+                      : transfer.file_type || "application/zip"}
                 </p>
               </div>
             </div>
@@ -361,7 +368,11 @@ function DownloadPage() {
               className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-2xl gradient-bg py-4 text-base font-semibold text-primary-foreground shadow-[var(--shadow-glow)] transition-transform hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
             >
               <DownloadIcon className="h-5 w-5" />
-              {downloading ? "Preparing…" : "Download ZIP"}
+              {downloading
+                ? "Preparing…"
+                : transfer.transfer_type === "original_file"
+                  ? "Download file"
+                  : "Download ZIP"}
             </button>
           </motion.div>
         )}
