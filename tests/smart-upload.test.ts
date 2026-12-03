@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import JSZip from "jszip";
 
@@ -222,5 +225,71 @@ describe("Smart upload: limits and metadata preservation", () => {
     const multi = analyzeSelection([loose("a.txt", 1000), loose("b.jpg", 1000)]);
     assert.ok(multi.estimatedZipBytes >= 1000);
     assert.ok(multi.estimatedZipBytes <= 3000);
+  });
+});
+
+describe("Smart upload: plans come from the real selection, never demo data", () => {
+  it("17. uses the actual filename, size and MIME type of the selected File", async () => {
+    const id = randomUUID();
+    const name = `evidence-${id}.jpeg`;
+    const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, id.length, 0xff, 0xd9]);
+    const plan = analyzeSelection([{ relPath: name, size: bytes.length, type: "image/jpeg" }]);
+    assert.equal(plan.transferType, "original_file");
+    assert.equal(plan.fileName, name);
+    assert.equal(plan.totalBytes, bytes.length);
+    assert.equal(sanitizeContentType("image/jpeg"), "image/jpeg");
+
+    const zipPlan = analyzeSelection(
+      ["a", "b", "c"].map((suffix) => ({
+        relPath: `${name}.${suffix}`,
+        size: bytes.length,
+        type: "image/jpeg",
+      })),
+    );
+    assert.equal(zipPlan.transferType, "zip_archive");
+    assert.equal(zipPlan.fileCount, 3);
+    assert.equal(zipPlan.totalBytes, bytes.length * 3);
+    assert.ok(zipPlan.archiveEntries.every((entry) => entry.path.startsWith(name)));
+  });
+
+  it("18. production source contains no demo filenames, demo codes or fabricated files", () => {
+    const sourceRoot = path.join(process.cwd(), "src");
+    const files = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+      }
+    };
+    walk(sourceRoot);
+    assert.ok(files.length > 0, "expected production source files");
+
+    const forbidden = [
+      "photo.jpg",
+      "repeat-1.jpg",
+      "repeat-2.jpg",
+      "HMX-9EPMWY",
+      "HMX-8D4KQ2",
+      "legacy.zip",
+      "Project_A",
+      "Project_B",
+      "invoice.pdf",
+    ];
+    const violations = [];
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      for (const demo of forbidden) {
+        if (text.includes(demo)) violations.push(`${path.relative(sourceRoot, file)}: ${demo}`);
+      }
+      if (text.includes("new File(")) {
+        violations.push(`${path.relative(sourceRoot, file)}: constructs a fake File`);
+      }
+    }
+    assert.deepEqual(
+      violations,
+      [],
+      `demo data leaked into production source:\n${violations.join("\n")}`,
+    );
   });
 });

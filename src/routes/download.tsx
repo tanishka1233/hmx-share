@@ -235,7 +235,7 @@ function DownloadPage() {
           Enter a <span className="gradient-text">transfer code</span>
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Codes look like <span className="font-mono">HMX-8D4KQ2</span>.
+          Codes start with <span className="font-mono">HMX-</span> followed by 6 characters.
         </p>
 
         <form

@@ -39,12 +39,12 @@ export function parseLookupCode(
 ): { valid: true; code: string } | { valid: false; error: string } {
   const code = normalizeTransferCode(raw);
   if (!code) {
-    return { valid: false, error: "Enter a transfer code (e.g. HMX-8D4KQ2)." };
+    return { valid: false, error: "Enter the transfer code from your sender." };
   }
   if (!isValidTransferCode(code)) {
     return {
       valid: false,
-      error: "Enter a valid 6-character transfer code like HMX-8D4KQ2.",
+      error: "Enter the 6-character transfer code (it starts with HMX-).",
     };
   }
   return { valid: true, code };

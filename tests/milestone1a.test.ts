@@ -104,19 +104,19 @@ describe("Milestone 1A — P1-03: Runtime lookup race & state synchronization", 
   it("validates submitted lookup codes via parseLookupCode()", () => {
     assert.deepEqual(parseLookupCode(""), {
       valid: false,
-      error: "Enter a transfer code (e.g. HMX-8D4KQ2).",
+      error: "Enter the transfer code from your sender.",
     });
     assert.deepEqual(parseLookupCode("   "), {
       valid: false,
-      error: "Enter a transfer code (e.g. HMX-8D4KQ2).",
+      error: "Enter the transfer code from your sender.",
     });
     assert.deepEqual(parseLookupCode("abc"), {
       valid: false,
-      error: "Enter a valid 6-character transfer code like HMX-8D4KQ2.",
+      error: "Enter the 6-character transfer code (it starts with HMX-).",
     });
     assert.deepEqual(parseLookupCode("HMX-0O1IL2"), {
       valid: false,
-      error: "Enter a valid 6-character transfer code like HMX-8D4KQ2.",
+      error: "Enter the 6-character transfer code (it starts with HMX-).",
     });
     assert.deepEqual(parseLookupCode(" hmx8d4kq2 "), {
       valid: true,
@@ -204,7 +204,7 @@ describe("Milestone 1A — P1-03: Runtime lookup race & state synchronization", 
     assert.equal(harness.getState().errorTitle, "Invalid code");
     assert.equal(
       harness.getState().error,
-      "Enter a valid 6-character transfer code like HMX-8D4KQ2.",
+      "Enter the 6-character transfer code (it starts with HMX-).",
     );
     assert.equal(harness.getState().transfer, null);
 
