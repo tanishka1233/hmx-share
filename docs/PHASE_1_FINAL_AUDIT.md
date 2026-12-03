@@ -95,40 +95,35 @@ Detailed procedure and configuration steps: `docs/PHASE_1_LIVE_TEST_PROCEDURE.md
 | Item | Status | Exact basis |
 |---|---|---|
 | Existing Supabase integration (schema, bucket, policies, functions) | **PASS** | MCP inspection + post-migration SQL verification on `lcqlvichipozynepubnn` |
-| Migrations applied and recorded | **PASS** | 7 migrations listed in Section 2 |
-| `SUPABASE_SERVICE_ROLE_KEY` in runtime | **BLOCKED** | Not present locally; must be set as a server-only env var from Supabase Dashboard → API (never `VITE_`) |
-| Local private `.env.local` usable without committing secrets | **PASS** | Gitignored; public config + 256-bit `UPLOAD_TICKET_SECRET` / `EXPIRE_HOOK_SECRET`; no service-role key yet |
-| `UPLOAD_TICKET_SECRET` / `EXPIRE_HOOK_SECRET` securely configured | **PASS (local)** | 64-hex values, server-only code paths only, not committed; hosting env **NOT TESTED** |
-| Anonymous upload (code/unit) | **PASS** | No auth middleware; anonymous lifecycle tests + new anonymous-first tests |
-| Anonymous upload (live signed upload) | **NOT TESTED / BLOCKED** | Requires service-role key and running server |
-| Anonymous download (code/DB) | **PASS** | Public route/functions; DB/RPC lookup verified |
-| Anonymous download (live signed download) | **NOT TESTED / BLOCKED** | Requires service-role key and running server |
-| Repeated downloads (DB/RPC) | **PASS** | 40 increments, no cutoff; live repeated downloads **NOT TESTED** |
+| Migrations applied and recorded | **PASS** | 8 migrations including `20261203120000_allow_user_cascade_detach` |
+| Server secrets in Vercel Preview | **PASS** | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_ANON_KEY`, plus Secret `SUPABASE_SERVICE_ROLE_KEY`, `UPLOAD_TICKET_SECRET`, `EXPIRE_HOOK_SECRET` — Preview only |
+| Local private `.env.local` usable without committing secrets | **PASS** | Gitignored; never committed or printed |
+| Anonymous upload (live) | **PASS** | Playwright on Preview: single file → `HMX-F4DNZ8`, multiple files → `HMX-JAPWUT`, nested folder tree → `HMX-GWW564`; one ZIP each |
+| Anonymous download (live) | **PASS** | ZIP downloaded from `/download?code=…` by anonymous and separate recipient contexts |
+| Repeated downloads (live) | **PASS** | Same ZIP downloaded 3× with identical 136-byte PK archive; no cutoff |
 | 50 MiB limit + 413 | **PASS (unit/DB)** | Exact CHECK constraint + unit classification; live 413 **NOT TESTED** |
-| Auth signup + profile trigger | **PASS** | One successful live signup created one profile; data cleaned |
-| Auth login / session restore / logout | **BLOCKED** | `429 over_email_send_rate_limit` prevented obtaining a session token |
+| Auth signup + profile trigger | **PASS** | Live signup created one profile; temporary users cleaned up |
+| Auth login / session / logout (live) | **PASS** | Confirmed test user signed in, saw dashboard, uploaded, signed out, public download still worked |
 | Password recovery HTTP endpoint | **PASS (HTTP 200)** | Email delivery **NOT TESTED**; built-in SMTP hourly limit identified as 429 cause |
 | Expiry cleanup auth logic | **PASS (unit)** | 401/405/500/200 paths covered; live endpoint **NOT TESTED** |
-| Expiry cron scheduling | **BLOCKED** | No deployment; `pg_cron` available but not installed; no owner approval |
-| UI / 360px / keyboard / drag-and-drop | **NOT TESTED** | No browser runner or public deployment |
+| Expiry cron scheduling | **BLOCKED** | `pg_cron` available but not installed; no production cron activated |
+| UI / 360px / keyboard / drag-and-drop | **PASS (partial live)** | Playwright at 390px: nav, upload, download, dashboard worked; full keyboard audit not automated |
 | Automated tests | **PASS** | 43/43, 12 suites |
 | TypeScript / scoped ESLint | **PASS** | 0 errors / 1 pre-existing warning |
 | Linux Vite production build | **PASS (CI)** | Gate 12C on `ubuntu-latest` |
-| GitHub Gates 12A / 12B / 12C | **PASS** | Run `47065055926` |
-| PR merge / deployment / Phase 2 | **BLOCKED** | Not requested; PR intentionally open |
+| GitHub Gates 12A / 12B / 12C + Vercel Preview | **PASS** | Run `47094679287` |
+| PR merge / production deployment | **PENDING** | Awaiting merge after this review |
 
 ## 8. Vercel Preview configuration correction (latest)
 
-Live Preview testing exposed two configuration defects: (1) missing server-side `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY`; (2) the tracked `.env` contains a stale public publishable key from another project ref, and the browser client prefers `VITE_SUPABASE_PUBLISHABLE_KEY` over `VITE_SUPABASE_ANON_KEY`, so the preview bundle baked the wrong key and sign-in returned `Invalid API key`. All three missing/incorrect Preview variables were added from `.env.local` via stdin, with values never printed. A GitHub-triggered rebuild is required before retesting.
-
-Original server-side finding: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are required by `src/integrations/supabase/client.server.ts`, `auth-middleware.ts` and `transfers.server.ts`; only the `VITE_*` browser equivalents had been configured. Both server variables were added to the existing `hmx-share` Vercel **Preview** environment from `.env.local` via stdin (values never printed). A new GitHub-triggered Preview deployment is required before retesting upload/download. Private credentials (`SUPABASE_SERVICE_ROLE_KEY`, `UPLOAD_TICKET_SECRET`, `EXPIRE_HOOK_SECRET`) remain Preview-only Secrets; no Production environment variable was changed.
+**RESOLVED and retested.** Live Preview testing exposed two configuration defects: (1) missing server-side `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY` required by `client.server.ts`, `auth-middleware.ts` and `transfers.server.ts`; (2) the tracked `.env` contains a stale public publishable key from another project ref, and the browser client prefers `VITE_SUPABASE_PUBLISHABLE_KEY` over `VITE_SUPABASE_ANON_KEY`, so the preview bundle baked the wrong key and sign-in returned `Invalid API key`. All missing/incorrect Preview variables were added from `.env.local` via stdin with values never printed. After a GitHub-triggered rebuild, anonymous upload/download and authenticated sign-in/dashboard/logout were verified live in the Preview. Private credentials remain Preview-only Secrets; no Production environment variable was changed.
 
 ## 9. Outstanding blockers
 
-1. Owner supplies `SUPABASE_SERVICE_ROLE_KEY` in the server-side environment; then run live upload/download/expiry E2E.
-2. Login/session/logout and password-reset email verification after the Supabase email rate limit resets.
-3. Browser/device QA at 360px, keyboard/Escape, theme toggle, file picker, drag-and-drop, delete confirmation and loading/error states — no browser runner or public deployment in this session.
-4. Simple scheduled cleanup: `pg_cron` exists, but scheduling must wait for a deployed cleanup endpoint and configured secret; no cron was activated.
+1. Production deployment after merge (automatic through GitHub→Vercel) and live website smoke test.
+2. Live expiry cleanup HTTP run and cron scheduling after production deployment; `pg_cron` is available but not installed and no cron was activated.
+3. Password-reset email delivery verification after the built-in SMTP hourly limit resets.
+4. Full keyboard/screen-reader accessibility audit; 390px mobile UI was exercised live via Playwright.
 5. PR #1 remains open and unmerged pending owner review; do not start Phase 2.
 
 **Bottom line:** migrations applied and verified, CI fully green, core DB/security/unit checks pass; full Phase 1 sign-off remains withheld until the live E2E blockers above are cleared.
