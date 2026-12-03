@@ -291,7 +291,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_code TEXT := pg_catalog.upper(pg_catalog.btrim(pg_catalog.coalesce(p_code, '')));
+  v_code TEXT := pg_catalog.upper(pg_catalog.btrim(COALESCE(p_code, '')));
 BEGIN
   IF v_code !~ '^HMX-[A-HJ-NP-Z2-9]{6}$' THEN
     RETURN;
@@ -324,7 +324,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_code TEXT := pg_catalog.upper(pg_catalog.btrim(pg_catalog.coalesce(p_code, '')));
+  v_code TEXT := pg_catalog.upper(pg_catalog.btrim(COALESCE(p_code, '')));
   v_next INTEGER;
 BEGIN
   IF v_code !~ '^HMX-[A-HJ-NP-Z2-9]{6}$' THEN

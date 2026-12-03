@@ -222,7 +222,8 @@ describe("Milestone 1B/1D SQL migration safety and CI workflow separation", () =
 
     assert.match(sql, /SECURITY DEFINER/);
     assert.match(sql, /SET search_path = ''/);
-    assert.match(sql, /pg_catalog\.coalesce/);
+    assert.match(sql, /COALESCE\(/);
+    assert.doesNotMatch(sql, /pg_catalog\.coalesce/i);
     assert.match(
       sql,
       /REVOKE ALL ON FUNCTION public\.handle_new_user\(\) FROM PUBLIC, anon, authenticated;/,

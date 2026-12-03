@@ -1004,6 +1004,8 @@ describe("Phase 0: SQL migration & static security invariants", () => {
     assert.match(sql, /'pending', 'active', 'expired', 'deleted'/);
     assert.match(sql, /ESCAPE '\\'/);
     assert.doesNotMatch(sql, /rls_auto_enable/);
+    assert.match(sql, /COALESCE\(/);
+    assert.doesNotMatch(sql, /pg_catalog\.coalesce/i);
 
     // Ensure .env keeps a consistent project ref, excludes secrets, is gitignored,
     // and .env.example uses placeholders only. The project ref itself is environment-specific.

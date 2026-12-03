@@ -18,10 +18,10 @@ DECLARE
   v_display_name TEXT;
   v_avatar_url TEXT;
 BEGIN
-  v_display_name := pg_catalog.coalesce(
+  v_display_name := COALESCE(
     NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data ->> 'full_name'), ''),
     NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data ->> 'name'), ''),
-    NULLIF(pg_catalog.split_part(pg_catalog.coalesce(NEW.email, ''), '@', 1), '')
+    NULLIF(pg_catalog.split_part(COALESCE(NEW.email, ''), '@', 1), '')
   );
   v_avatar_url := NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data ->> 'avatar_url'), '');
 
@@ -46,10 +46,10 @@ CREATE TRIGGER on_auth_user_created
 INSERT INTO public.profiles (id, display_name, avatar_url)
 SELECT
   u.id,
-  pg_catalog.coalesce(
+  COALESCE(
     NULLIF(pg_catalog.btrim(u.raw_user_meta_data ->> 'full_name'), ''),
     NULLIF(pg_catalog.btrim(u.raw_user_meta_data ->> 'name'), ''),
-    NULLIF(pg_catalog.split_part(pg_catalog.coalesce(u.email, ''), '@', 1), '')
+    NULLIF(pg_catalog.split_part(COALESCE(u.email, ''), '@', 1), '')
   ),
   NULLIF(pg_catalog.btrim(u.raw_user_meta_data ->> 'avatar_url'), '')
 FROM auth.users u
