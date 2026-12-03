@@ -1,6 +1,6 @@
 import { Link, useNavigate, type LinkProps } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
-import { LogOut, User as UserIcon, LayoutDashboard, Menu, X } from "lucide-react";
+import { LogOut, User as UserIcon, UserPlus, LayoutDashboard, Menu, X } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
@@ -30,7 +30,8 @@ export function Nav() {
   const handleSignOut = async () => {
     await signOut();
     setOpen(false);
-    navigate({ to: "/signin", replace: true });
+    // Anonymous-first: signing out returns to the public homepage, not a login wall.
+    navigate({ to: "/", replace: true });
   };
 
   return (
@@ -59,13 +60,23 @@ export function Nav() {
 
           <ThemeToggle />
           {!loading && !user && (
-            <Link
-              to="/signin"
-              className="ml-1 inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[oklch(0.72_0.19_285)] to-[oklch(0.78_0.16_200)] px-3 py-2 text-xs font-semibold text-primary-foreground shadow-lg transition-transform [touch-action:manipulation] active:scale-95 sm:text-sm"
-            >
-              <UserIcon className="h-4 w-4" />
-              <span className="inline">Sign In</span>
-            </Link>
+            <>
+              <Link
+                to="/signup"
+                aria-label="Sign Up"
+                className="ml-1 inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:px-3 sm:text-sm"
+              >
+                <UserPlus className="h-4 w-4" />
+                <span className="hidden sm:inline">Sign Up</span>
+              </Link>
+              <Link
+                to="/signin"
+                className="ml-1 inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[oklch(0.72_0.19_285)] to-[oklch(0.78_0.16_200)] px-3 py-2 text-xs font-semibold text-primary-foreground shadow-lg transition-transform [touch-action:manipulation] active:scale-95 sm:text-sm"
+              >
+                <UserIcon className="h-4 w-4" />
+                <span className="inline">Sign In</span>
+              </Link>
+            </>
           )}
 
           {!loading && user && (

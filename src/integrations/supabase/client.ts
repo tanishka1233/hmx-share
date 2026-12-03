@@ -43,10 +43,11 @@ function createSupabaseClient() {
       : undefined;
   const viteKey =
     typeof import.meta !== "undefined" && import.meta.env
-      ? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+      ? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY
       : undefined;
   const SUPABASE_URL = viteUrl || getServerEnv("SUPABASE_URL");
-  const SUPABASE_PUBLISHABLE_KEY = viteKey || getServerEnv("SUPABASE_PUBLISHABLE_KEY");
+  const SUPABASE_PUBLISHABLE_KEY =
+    viteKey || getServerEnv("SUPABASE_PUBLISHABLE_KEY") || getServerEnv("SUPABASE_ANON_KEY");
 
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     const missing = [

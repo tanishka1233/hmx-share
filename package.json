@@ -8,7 +8,7 @@
     "build": "vite build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
-    "test": "node --import ./tests/test-harness.mjs --test tests/phase0.test.ts tests/milestone1a.test.ts tests/milestone1bc.test.ts",
+    "test": "node --import ./tests/test-harness.mjs --test tests/phase0.test.ts tests/milestone1a.test.ts tests/milestone1bc.test.ts tests/anonymous-first.test.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },

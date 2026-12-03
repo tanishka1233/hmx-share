@@ -77,7 +77,18 @@ All test users and test transfer rows created during verification were deleted; 
 
 ---
 
-## 6. Outstanding blockers
+## 6. Anonymous-first verification (latest pass)
+
+- **Homepage / navigation:** PASS — `/` has no auth guard or login redirect and links prominently to `/upload`; Nav now offers optional **Sign In** and **Sign Up** links and logout returns to `/` instead of `/signin`, so public download links stay reachable after sign-out.
+- **Upload:** PASS (code/unit) — `/upload` and `initTransferUploadFn` / `completeTransferUploadFn` / `cancelTransferUploadFn` have no `requireSupabaseAuth` middleware; anonymous pending → active lifecycle, ZIP packaging and 50 MiB checks pass in tests.
+- **Download:** PASS (code/DB) — `/download` and `lookupTransferByCodeFn` / `prepareTransferDownloadFn` / `getTransferPreviewUrlFn` are public; DB/RPC verification showed `get_transfer_by_code()` works for an anonymous code and 40 repeated `increment_download_count()` calls reached 40 with no cutoff. `user` is used only to optionally record download history.
+- **Optional account features:** PASS — only `/_authenticated/*` routes use the redirect guard; Dashboard, My Transfers, Downloads and Settings remain available to signed-in users.
+- **Regression tests:** PASS — added `tests/anonymous-first.test.ts` (7 assertions covering the rules above) and wired it into `npm test`: **43 passed / 12 suites / 0 failed**. TypeScript `0`; scoped ESLint `0` errors / 1 pre-existing warning.
+- **Public key alias:** PASS — browser and server clients now accept `VITE_SUPABASE_PUBLISHABLE_KEY` / `SUPABASE_PUBLISHABLE_KEY` and the legacy `VITE_SUPABASE_ANON_KEY` / `SUPABASE_ANON_KEY` aliases; `.env.example` documents both. Service-role key is never referenced in browser code.
+
+**Exact live blocker still open:** anonymous-first *live* upload/download cannot run because `SUPABASE_SERVICE_ROLE_KEY` is not present in the runtime. It must be set as a **server-only** environment variable (Vercel project environment variables for the deployed runtime, and `.env.local` for local runs) using the existing project's `service_role` secret key from Supabase Dashboard → Project Settings → API. It must never be prefixed with `VITE_` or committed. After it is set, restart the app and rerun the live upload/download matrix; no value was printed or written to Git here.
+
+## 7. Outstanding blockers
 
 1. Owner supplies `SUPABASE_SERVICE_ROLE_KEY` in the server-side environment; then run live upload/download/expiry E2E.
 2. Login/session/logout and password-reset email verification after the Supabase email rate limit resets.
