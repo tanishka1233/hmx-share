@@ -117,7 +117,11 @@ Detailed procedure and configuration steps: `docs/PHASE_1_LIVE_TEST_PROCEDURE.md
 | GitHub Gates 12A / 12B / 12C | **PASS** | Run `47065055926` |
 | PR merge / deployment / Phase 2 | **BLOCKED** | Not requested; PR intentionally open |
 
-## 8. Outstanding blockers
+## 8. Vercel Preview configuration correction (latest)
+
+Live Preview testing exposed a missing **server-side** configuration pair: `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are required by `src/integrations/supabase/client.server.ts`, `auth-middleware.ts` and `transfers.server.ts`; only the `VITE_*` browser equivalents had been configured. Both server variables were added to the existing `hmx-share` Vercel **Preview** environment from `.env.local` via stdin (values never printed). A new GitHub-triggered Preview deployment is required before retesting upload/download. Private credentials (`SUPABASE_SERVICE_ROLE_KEY`, `UPLOAD_TICKET_SECRET`, `EXPIRE_HOOK_SECRET`) remain Preview-only Secrets; no Production environment variable was changed.
+
+## 9. Outstanding blockers
 
 1. Owner supplies `SUPABASE_SERVICE_ROLE_KEY` in the server-side environment; then run live upload/download/expiry E2E.
 2. Login/session/logout and password-reset email verification after the Supabase email rate limit resets.
