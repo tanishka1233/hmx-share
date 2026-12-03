@@ -3,7 +3,9 @@
 **Date:** 2026-12-03  
 **Mode:** Read-only preparation. No migrations applied, no Supabase project modified, no secrets created, no cron activated, no deployment, no PR merge, no Phase 2 work.  
 **Scope:** Static review of `supabase/migrations/20261202171500_phase0_security_hardening.sql`, `supabase/migrations/20261203011500_phase1_auth_profile_trigger.sql`, baseline migrations, and server-side environment-variable usage.  
-**Gate verdict:** **NOT READY TO APPLY** — no P0 code defect found, but P1 prerequisites must be confirmed on an isolated staging project before any migration is applied. Live integration (Gate 12D) remains pending and the Phase 1 audit verdict stays NO-GO.
+**Gate verdict (original preparation):** **NOT READY TO APPLY** — no P0 code defect found, but P1 prerequisites had to be confirmed before any migration was applied.
+
+**Update — execution against the existing connected project (owner-authorized, same day):** The owner directed Phase 1 completion on the existing Supabase project `lcqlvichipozynepubnn` instead of a separate staging project. Inspection confirmed P1 prerequisites: `pgcrypto` is installed in `extensions`, `extensions.gen_random_bytes(integer)` resolves, the target project ref was explicitly confirmed, and a clean pre-apply state had zero users/objects/tables. All seven migrations (four baselines, Phase 0, corrected Phase 1, corrective `20261203080000_phase0_coalesce_fix`) were applied and recorded; P1 items 1–3 are therefore resolved on the existing project. Static lint warnings for the pre-existing event-trigger helper `public.rls_auto_enable()` are false positives and were intentionally left untouched. Live E2E blockers (service-role secret, email rate limit, deployment/device QA) are listed in `PHASE_1_FINAL_AUDIT.md`; the Phase 1 verdict remains CONDITIONAL / NO-GO for full sign-off.
 
 ---
 

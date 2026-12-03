@@ -5,6 +5,8 @@
 **Target:** A dedicated **staging** Supabase project and staging deployment — never the production project.  
 **Gate status:** **PENDING** until every P0/P1 item below passes with recorded evidence and the owner signs off.
 
+**Update — execution against the existing connected project:** The owner authorized using the existing project `lcqlvichipozynepubnn` rather than creating a staging project, so the "staging-only" framing below is historical. P-01 (project confirmation), P-02 (clean state: zero users/objects), P-03 (baseline prerequisite), P-04 (`pgcrypto` present), P-05 (private bucket/RLS) and P-07 (migration order) were verified and the seven migrations were applied to the existing project. P-06 remains partially blocked: public config and generated application secrets are in a local gitignored file, but `SUPABASE_SERVICE_ROLE_KEY` must be supplied by the owner. The functional matrix below remains valid as the live verification plan; live E2E items are recorded as BLOCKED where a server secret, deployment, browser runner or recovered email rate limit is required.
+
 ---
 
 ## 0. Preconditions (owner action, before any test)
