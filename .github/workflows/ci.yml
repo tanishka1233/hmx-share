@@ -1,0 +1,68 @@
+name: HMX Share CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Gate 12A: Linux TypeScript & ESLint verification (Phase 0/1 scoped until scaffold cleanup in Phase 2)
+  typecheck-and-lint:
+    name: Gate 12A — TypeScript & ESLint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies with Bun
+        run: bun install --frozen-lockfile
+      - run: node ./node_modules/typescript/bin/tsc --noEmit
+      - name: Lint Phase 0 and Phase 1 files
+        run: >-
+          node ./node_modules/eslint/bin/eslint.js
+          src/lib
+          src/routes
+          src/hooks
+          src/integrations/supabase/client.ts
+          src/components/AppShell.tsx
+          src/components/AuthShell.tsx
+          src/components/FileTree.tsx
+          src/components/Nav.tsx
+          src/components/ThemeToggle.tsx
+          src/components/TransferCard.tsx
+          tests
+
+  # Gate 12B: Automated Unit & Mocked Workflow Tests
+  automated-tests:
+    name: Gate 12B — Automated Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies with Bun
+        run: bun install --frozen-lockfile
+      - run: bun run test
+
+  # Gate 12C: Linux Production Build Verification (independent of live Supabase)
+  production-build:
+    name: Gate 12C — Linux Production Build
+    runs-on: ubuntu-latest
+    needs: [typecheck-and-lint, automated-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies with Bun
+        run: bun install --frozen-lockfile
+      - name: Run Vite/TanStack Start build
+        env:
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+        run: bun run build

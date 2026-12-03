@@ -1,20 +1,18 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
+import { ensureProfileConflictSafe, type AuthProfile } from "@/lib/auth-helpers";
 
-export interface Profile {
-  id: string;
-  display_name: string | null;
-  avatar_url: string | null;
-  created_at: string;
-}
+export type Profile = AuthProfile;
 
 interface AuthContextValue {
   session: Session | null;
@@ -29,32 +27,28 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 async function ensureProfile(user: User): Promise<Profile | null> {
-  const { data } = await supabase
-    .from("profiles")
-    .select("id, display_name, avatar_url, created_at")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (data) return data as Profile;
-
-  const fallbackName =
-    (user.user_metadata?.full_name as string | undefined) ??
-    (user.user_metadata?.name as string | undefined) ??
-    user.email?.split("@")[0] ??
-    null;
-
-  const { data: created } = await supabase
-    .from("profiles")
-    .insert({
-      id: user.id,
-      display_name: fallbackName,
-      avatar_url: (user.user_metadata?.avatar_url as string | undefined) ?? null,
-    })
-    .select("id, display_name, avatar_url, created_at")
-    .maybeSingle();
-  return (created as Profile) ?? null;
+  return ensureProfileConflictSafe(user, {
+    selectById: async (id) => {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("id, display_name, avatar_url, created_at")
+        .eq("id", id)
+        .maybeSingle();
+      return { data: (data as Profile) ?? null, error };
+    },
+    upsertIgnore: async (row) => {
+      const { data, error } = await supabase
+        .from("profiles")
+        .upsert(row, { onConflict: "id", ignoreDuplicates: true })
+        .select("id, display_name, avatar_url, created_at")
+        .maybeSingle();
+      return { data: (data as Profile) ?? null, error };
+    },
+  });
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,11 +63,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     });
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      setSession(data.session);
-      setLoading(false);
-    });
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!active) return;
+        setSession(data.session);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (active) setLoading(false);
+      });
 
     return () => {
       active = false;
@@ -81,18 +80,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const userId = session?.user?.id;
+  const currentUser = session?.user ?? null;
   useEffect(() => {
-    if (!session?.user) return;
+    if (!currentUser) return;
     let active = true;
-    ensureProfile(session.user).then((p) => {
-      if (active) setProfile(p);
-    });
+    ensureProfile(currentUser)
+      .then((p) => {
+        if (active) setProfile(p);
+      })
+      .catch(() => {
+        if (active) setProfile(null);
+      });
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId]);
+  }, [currentUser]);
+
+  const signOut = useCallback(async () => {
+    await queryClient.cancelQueries();
+    queryClient.clear();
+    await supabase.auth.signOut();
+    setProfile(null);
+  }, [queryClient]);
 
   const value = useMemo<AuthContextValue>(() => {
     const user = session?.user ?? null;
@@ -111,12 +120,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const p = await ensureProfile(user);
         setProfile(p);
       },
-      signOut: async () => {
-        await supabase.auth.signOut();
-        setProfile(null);
-      },
+      signOut,
     };
-  }, [session, profile, loading]);
+  }, [session, profile, loading, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

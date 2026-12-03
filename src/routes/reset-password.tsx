@@ -1,9 +1,10 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useId, useState } from "react";
+import { AlertCircle, Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { AuthShell, fieldCls, primaryBtnCls } from "@/components/AuthShell";
 import { supabase } from "@/integrations/supabase/client";
+import { parseAuthCallbackError, validatePasswordPair } from "@/lib/auth-helpers";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
@@ -20,19 +21,67 @@ export const Route = createFileRoute("/reset-password")({
   component: ResetPasswordPage,
 });
 
+type RecoveryState = "checking" | "ready" | "invalid";
+
 function ResetPasswordPage() {
   const navigate = useNavigate();
+  const passwordId = useId();
+  const confirmId = useId();
+  const [recoveryState, setRecoveryState] = useState<RecoveryState>("checking");
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    const linkError = parseAuthCallbackError(window.location.search, window.location.hash);
+    if (linkError) {
+      setRecoveryError(linkError);
+      setRecoveryState("invalid");
+      return;
+    }
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === "PASSWORD_RECOVERY" || session) {
+        setRecoveryError(null);
+        setRecoveryState("ready");
+      }
+    });
+
+    supabase.auth
+      .getSession()
+      .then(({ data, error: sessionErr }) => {
+        if (!active) return;
+        if (sessionErr || !data.session) {
+          setRecoveryError(
+            "This password reset link is invalid or has expired. Please request a new one.",
+          );
+          setRecoveryState("invalid");
+          return;
+        }
+        setRecoveryState("ready");
+      })
+      .catch(() => {
+        if (!active) return;
+        setRecoveryError("Could not verify your reset session. Please request a new link.");
+        setRecoveryState("invalid");
+      });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (password.length < 8) return setError("Password must be at least 8 characters.");
-    if (password !== confirm) return setError("Passwords do not match.");
+    const pwErr = validatePasswordPair(password, confirm);
+    if (pwErr) return setError(pwErr);
     setBusy(true);
     const { error: err } = await supabase.auth.updateUser({ password });
     setBusy(false);
@@ -41,15 +90,56 @@ function ResetPasswordPage() {
     navigate({ to: "/dashboard", replace: true });
   };
 
+  if (recoveryState === "checking") {
+    return (
+      <AuthShell title="Verifying link" subtitle="Checking your password recovery session…">
+        <div className="flex items-center justify-center py-6 text-sm text-muted-foreground">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Verifying recovery link…
+        </div>
+      </AuthShell>
+    );
+  }
+
+  if (recoveryState === "invalid") {
+    return (
+      <AuthShell
+        title="Reset link expired"
+        subtitle="Request a new password reset link to continue."
+        footer={
+          <Link to="/signin" className="font-semibold text-primary hover:underline">
+            Back to Sign In
+          </Link>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <p>
+              {recoveryError ??
+                "This password reset link is invalid or has expired. Please request a new one."}
+            </p>
+          </div>
+          <Link to="/forgot-password" className={`${primaryBtnCls} block text-center`}>
+            Request a new reset link
+          </Link>
+        </div>
+      </AuthShell>
+    );
+  }
+
   return (
     <AuthShell title="Set a new password" subtitle="Choose a strong password you'll remember.">
       <form onSubmit={submit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+          <label
+            htmlFor={passwordId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
             New password
           </label>
           <div className="relative">
             <input
+              id={passwordId}
               type={show ? "text" : "password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -67,10 +157,14 @@ function ResetPasswordPage() {
           </div>
         </div>
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+          <label
+            htmlFor={confirmId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
             Confirm password
           </label>
           <input
+            id={confirmId}
             type={show ? "text" : "password"}
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}

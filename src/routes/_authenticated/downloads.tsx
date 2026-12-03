@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
 import { Trash2, FileIcon } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell, PageHeader } from "@/components/AppShell";
@@ -7,6 +8,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { formatBytes } from "@/lib/format";
 import { fetchMyDownloads } from "@/lib/transfers";
+import { executeClearDownloadHistory, runWithSyncGuard } from "@/lib/transfer-actions";
 
 export const Route = createFileRoute("/_authenticated/downloads")({
   head: () => ({
@@ -24,7 +26,10 @@ export const Route = createFileRoute("/_authenticated/downloads")({
 
 function DownloadsPage() {
   const { user } = useAuth();
-  const { data: rows = [], isLoading, refetch } = useQuery({
+  const queryClient = useQueryClient();
+  const [clearing, setClearing] = useState(false);
+  const clearingRef = useRef(false);
+  const { data: rows = [], isLoading } = useQuery({
     queryKey: ["my-downloads", user?.id],
     queryFn: () => fetchMyDownloads(user!.id),
     enabled: !!user,
@@ -32,11 +37,15 @@ function DownloadsPage() {
 
   const clearAll = async () => {
     if (!user) return;
-    if (!window.confirm("Clear your entire download history?")) return;
-    const { error } = await supabase.from("download_history").delete().eq("user_id", user.id);
-    if (error) return toast.error(error.message);
-    toast.success("History cleared");
-    refetch();
+    await runWithSyncGuard(clearingRef, setClearing, () =>
+      executeClearDownloadHistory({
+        confirm: (msg) => window.confirm(msg),
+        clearHistory: async () => supabase.from("download_history").delete().eq("user_id", user.id),
+        invalidate: () => queryClient.invalidateQueries({ queryKey: ["my-downloads"] }),
+        notifySuccess: (msg) => toast.success(msg),
+        notifyError: (msg) => toast.error(msg),
+      }),
+    );
   };
 
   return (
@@ -46,9 +55,10 @@ function DownloadsPage() {
         {rows.length > 0 && (
           <button
             onClick={clearAll}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-destructive/40 px-3 py-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+            disabled={clearing}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-destructive/40 px-3 py-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Trash2 className="h-3.5 w-3.5" /> Clear history
+            <Trash2 className="h-3.5 w-3.5" /> {clearing ? "Clearing…" : "Clear history"}
           </button>
         )}
       </div>
@@ -62,7 +72,11 @@ function DownloadsPage() {
       ) : rows.length === 0 ? (
         <div className="rounded-2xl glass p-8 text-center text-sm text-muted-foreground">
           No downloads yet.{" "}
-          <Link to="/download" search={{ code: undefined }} className="text-primary hover:underline">
+          <Link
+            to="/download"
+            search={{ code: undefined }}
+            className="text-primary hover:underline"
+          >
             Enter a transfer code
           </Link>
           .

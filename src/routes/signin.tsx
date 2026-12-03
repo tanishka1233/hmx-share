@@ -1,16 +1,21 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { AuthShell, fieldCls, primaryBtnCls } from "@/components/AuthShell";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { validateEmail } from "@/lib/auth-helpers";
 
 export const Route = createFileRoute("/signin")({
   head: () => ({
     meta: [
       { title: "Sign In — HMX Share" },
-      { name: "description", content: "Sign in to HMX Share to manage your transfers, track downloads and extend expiry." },
+      {
+        name: "description",
+        content:
+          "Sign in to HMX Share to manage your transfers, track downloads and extend expiry.",
+      },
       { property: "og:title", content: "Sign In — HMX Share" },
       { property: "og:description", content: "Access your HMX Share dashboard and transfers." },
       { property: "og:type", content: "website" },
@@ -23,6 +28,8 @@ export const Route = createFileRoute("/signin")({
 function SignInPage() {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
+  const emailId = useId();
+  const passwordId = useId();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -36,10 +43,14 @@ function SignInPage() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!/^\S+@\S+\.\S+$/.test(email)) return setError("Enter a valid email address.");
+    const emailErr = validateEmail(email);
+    if (emailErr) return setError(emailErr);
     if (!password) return setError("Enter your password.");
     setBusy(true);
-    const { error: err } = await supabase.auth.signInWithPassword({ email, password });
+    const { error: err } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
     setBusy(false);
     if (err) {
       setError(err.message);
@@ -51,7 +62,11 @@ function SignInPage() {
 
   return (
     <AuthShell
-      title={<>Welcome <span className="gradient-text">back.</span></>}
+      title={
+        <>
+          Welcome <span className="gradient-text">back.</span>
+        </>
+      }
       subtitle="Sign in to manage your transfers."
       footer={
         <>
@@ -64,8 +79,14 @@ function SignInPage() {
     >
       <form onSubmit={submit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Email</label>
+          <label
+            htmlFor={emailId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            Email
+          </label>
           <input
+            id={emailId}
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -75,9 +96,15 @@ function SignInPage() {
           />
         </div>
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Password</label>
+          <label
+            htmlFor={passwordId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            Password
+          </label>
           <div className="relative">
             <input
+              id={passwordId}
               type={show ? "text" : "password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}

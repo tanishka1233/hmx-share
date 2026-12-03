@@ -1,16 +1,21 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Eye, EyeOff, Loader2, MailCheck } from "lucide-react";
 import { toast } from "sonner";
 import { AuthShell, fieldCls, primaryBtnCls } from "@/components/AuthShell";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { validateDisplayName, validateEmail, validatePasswordPair } from "@/lib/auth-helpers";
 
 export const Route = createFileRoute("/signup")({
   head: () => ({
     meta: [
       { title: "Create Account — HMX Share" },
-      { name: "description", content: "Create a free HMX Share account to manage transfers, track downloads and extend expiry times." },
+      {
+        name: "description",
+        content:
+          "Create a free HMX Share account to manage transfers, track downloads and extend expiry times.",
+      },
       { property: "og:title", content: "Create Account — HMX Share" },
       { property: "og:description", content: "Sign up to manage your HMX Share transfers." },
       { property: "og:type", content: "website" },
@@ -23,6 +28,10 @@ export const Route = createFileRoute("/signup")({
 function SignUpPage() {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
+  const nameId = useId();
+  const emailId = useId();
+  const passwordId = useId();
+  const confirmId = useId();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -39,18 +48,20 @@ function SignUpPage() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (name.trim().length < 2) return setError("Please enter your name.");
-    if (!/^\S+@\S+\.\S+$/.test(email)) return setError("Enter a valid email address.");
-    if (password.length < 8) return setError("Password must be at least 8 characters.");
-    if (password !== confirm) return setError("Passwords do not match.");
+    const nameRes = validateDisplayName(name);
+    if (!nameRes.valid) return setError(nameRes.error);
+    const emailErr = validateEmail(email);
+    if (emailErr) return setError(emailErr);
+    const pwErr = validatePasswordPair(password, confirm);
+    if (pwErr) return setError(pwErr);
 
     setBusy(true);
     const { data, error: err } = await supabase.auth.signUp({
-      email,
+      email: email.trim(),
       password,
       options: {
         emailRedirectTo: window.location.origin,
-        data: { full_name: name.trim() },
+        data: { full_name: nameRes.value },
       },
     });
     setBusy(false);
@@ -74,8 +85,9 @@ function SignUpPage() {
             <MailCheck className="h-7 w-7" />
           </div>
           <p>
-            We sent a confirmation link to <span className="font-semibold text-foreground">{email}</span>.
-            Click it to activate your account, then sign in.
+            We sent a confirmation link to{" "}
+            <span className="font-semibold text-foreground">{email}</span>. Click it to activate
+            your account, then sign in.
           </p>
           <Link to="/signin" className={`${primaryBtnCls} block text-center`}>
             Go to Sign In
@@ -87,7 +99,11 @@ function SignUpPage() {
 
   return (
     <AuthShell
-      title={<>Create <span className="gradient-text">account.</span></>}
+      title={
+        <>
+          Create <span className="gradient-text">account.</span>
+        </>
+      }
       subtitle="Sign up to manage your transfers."
       footer={
         <>
@@ -100,8 +116,14 @@ function SignUpPage() {
     >
       <form onSubmit={submit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Name</label>
+          <label
+            htmlFor={nameId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            Name
+          </label>
           <input
+            id={nameId}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Your name"
@@ -110,8 +132,14 @@ function SignUpPage() {
           />
         </div>
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Email</label>
+          <label
+            htmlFor={emailId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            Email
+          </label>
           <input
+            id={emailId}
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -121,9 +149,15 @@ function SignUpPage() {
           />
         </div>
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Password</label>
+          <label
+            htmlFor={passwordId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            Password
+          </label>
           <div className="relative">
             <input
+              id={passwordId}
               type={show ? "text" : "password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -142,10 +176,14 @@ function SignUpPage() {
           </div>
         </div>
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+          <label
+            htmlFor={confirmId}
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
             Confirm password
           </label>
           <input
+            id={confirmId}
             type={show ? "text" : "password"}
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}

@@ -1,9 +1,17 @@
 import { useState } from "react";
-import { ChevronRight, FileIcon, FolderIcon } from "lucide-react";
+import { ChevronRight, FileIcon, FolderIcon, X } from "lucide-react";
 import { formatBytes } from "@/lib/format";
 import type { TreeNode } from "@/lib/folder-transfer";
 
-function Node({ node, depth }: { node: TreeNode; depth: number }) {
+function Node({
+  node,
+  depth,
+  onRemoveFile,
+}: {
+  node: TreeNode;
+  depth: number;
+  onRemoveFile?: (path: string) => void;
+}) {
   const [open, setOpen] = useState(depth === 0);
   return (
     <li>
@@ -34,11 +42,24 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
           </div>
         )}
         <span className="shrink-0 text-muted-foreground/70">{formatBytes(node.size)}</span>
+        {!node.isDir && onRemoveFile && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveFile(node.path);
+            }}
+            aria-label={`Remove ${node.name}`}
+            className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
       {node.isDir && open && node.children.length > 0 && (
         <ul>
           {node.children.map((c) => (
-            <Node key={c.path} node={c} depth={depth + 1} />
+            <Node key={c.path} node={c} depth={depth + 1} onRemoveFile={onRemoveFile} />
           ))}
         </ul>
       )}
@@ -46,11 +67,17 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
   );
 }
 
-export function FileTree({ nodes }: { nodes: TreeNode[] }) {
+export function FileTree({
+  nodes,
+  onRemoveFile,
+}: {
+  nodes: TreeNode[];
+  onRemoveFile?: (path: string) => void;
+}) {
   return (
     <ul className="max-h-64 overflow-auto rounded-xl border border-border/60 bg-background/40 py-1 text-xs">
       {nodes.map((n) => (
-        <Node key={n.path} node={n} depth={0} />
+        <Node key={n.path} node={n} depth={0} onRemoveFile={onRemoveFile} />
       ))}
     </ul>
   );

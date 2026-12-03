@@ -1,19 +1,26 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
 import { AppShell, PageHeader } from "@/components/AppShell";
 import { TransferCard } from "@/components/TransferCard";
 import { useAuth } from "@/hooks/use-auth";
-import { deleteTransfer, extendExpiry, fetchMyTransfers, isExpired } from "@/lib/transfers";
+import { useTransferActions } from "@/hooks/use-transfer-actions";
+import { fetchMyTransfers, isExpired } from "@/lib/transfers";
 
 export const Route = createFileRoute("/_authenticated/transfers")({
   head: () => ({
     meta: [
       { title: "My Transfers — HMX Share" },
-      { name: "description", content: "Manage your HMX Share transfers: copy codes, share links, QR codes, extend expiry or delete." },
+      {
+        name: "description",
+        content:
+          "Manage your HMX Share transfers: copy codes, share links, QR codes, extend expiry or delete.",
+      },
       { property: "og:title", content: "My Transfers — HMX Share" },
-      { property: "og:description", content: "All your active and expired HMX transfers in one place." },
+      {
+        property: "og:description",
+        content: "All your active and expired HMX transfers in one place.",
+      },
       { property: "og:type", content: "website" },
       { name: "robots", content: "noindex" },
     ],
@@ -33,7 +40,8 @@ function TransfersPage() {
     return () => clearInterval(t);
   }, []);
 
-  const { data: transfers = [], isLoading, refetch } = useQuery({
+  const { onDelete, onExtend } = useTransferActions();
+  const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["my-transfers", user?.id],
     queryFn: () => fetchMyTransfers(user!.id),
     enabled: !!user,
@@ -83,26 +91,8 @@ function TransfersPage() {
               key={t.id}
               transfer={t}
               now={now}
-              onDelete={async (tr) => {
-                if (!window.confirm(`Delete transfer ${tr.transfer_code}? This cannot be undone.`))
-                  return;
-                try {
-                  await deleteTransfer(tr);
-                  toast.success("Transfer deleted");
-                  refetch();
-                } catch (e) {
-                  toast.error(e instanceof Error ? e.message : "Delete failed");
-                }
-              }}
-              onExtend={async (tr, ms) => {
-                try {
-                  await extendExpiry(tr, ms);
-                  toast.success("Expiry extended");
-                  refetch();
-                } catch (e) {
-                  toast.error(e instanceof Error ? e.message : "Could not extend");
-                }
-              }}
+              onDelete={onDelete}
+              onExtend={onExtend}
             />
           ))}
         </div>

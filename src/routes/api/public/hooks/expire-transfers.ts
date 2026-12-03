@@ -1,47 +1,48 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    },
+  });
+}
+
+type ExpireRouteOptions = Parameters<
+  ReturnType<typeof createFileRoute<"/api/public/hooks/expire-transfers">>
+>[0];
+
 export const Route = createFileRoute("/api/public/hooks/expire-transfers")({
   server: {
     handlers: {
-      POST: async () => {
+      POST: async ({ request }: { request: Request }) => {
+        const expectedSecret = process.env.EXPIRE_HOOK_SECRET?.trim();
+        if (!expectedSecret) {
+          console.error("[expire-transfers] EXPIRE_HOOK_SECRET is not configured");
+          return jsonResponse({ ok: false, error: "Cleanup endpoint is not configured" }, 500);
+        }
+
+        const { timingSafeBearerMatch, expireTransfersCleanupServer } =
+          await import("@/lib/transfers.server");
+
+        const authHeader = request.headers.get("authorization");
+        if (!timingSafeBearerMatch(authHeader, expectedSecret)) {
+          return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+        }
+
         try {
-          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-          // Find rows that are due to expire (active + past expiry) OR already expired but files still in storage
-          const { data: due, error: dueErr } = await supabaseAdmin
-            .from("transfers")
-            .select("id, storage_path")
-            .lte("expires_at", new Date().toISOString())
-            .neq("status", "deleted");
-          if (dueErr) throw new Error(dueErr.message);
-
-          let deletedFiles = 0;
-          if (due && due.length > 0) {
-            const paths = due.map((r) => r.storage_path);
-            const { error: rmErr } = await supabaseAdmin.storage
-              .from("transfers")
-              .remove(paths);
-            if (!rmErr) deletedFiles = paths.length;
-
-            const ids = due.map((r) => r.id);
-            await supabaseAdmin
-              .from("transfers")
-              .update({ status: "deleted" })
-              .in("id", ids);
-          }
-
-          return new Response(
-            JSON.stringify({ ok: true, processed: due?.length ?? 0, deletedFiles }),
-            { headers: { "Content-Type": "application/json" } },
-          );
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : "expire failed";
-          return new Response(JSON.stringify({ ok: false, error: msg }), {
-            status: 500,
-            headers: { "Content-Type": "application/json" },
-          });
+          const result = await expireTransfersCleanupServer();
+          return jsonResponse(result, result.ok ? 200 : 207);
+        } catch (err) {
+          console.error("[expire-transfers] cleanup error:", err);
+          return jsonResponse({ ok: false, error: "Expiration cleanup failed" }, 500);
         }
       },
+      ANY: async () =>
+        jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "POST" }),
     },
   },
-});
+} as ExpireRouteOptions);

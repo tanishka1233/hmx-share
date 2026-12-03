@@ -1,17 +1,21 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell, PageHeader } from "@/components/AppShell";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
+import { validateDisplayName, validatePasswordPair } from "@/lib/auth-helpers";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({
     meta: [
       { title: "Account Settings — HMX Share" },
-      { name: "description", content: "Update your HMX Share display name, change your password, and manage your account." },
+      {
+        name: "description",
+        content:
+          "Update your HMX Share display name, change your password, and manage your account.",
+      },
       { property: "og:title", content: "Account Settings — HMX Share" },
       { property: "og:description", content: "Manage your HMX Share profile and password." },
       { property: "og:type", content: "website" },
@@ -22,9 +26,8 @@ export const Route = createFileRoute("/_authenticated/settings")({
 });
 
 function SettingsPage() {
-  const { user, profile, refreshProfile } = useAuth();
+  const { user, profile, refreshProfile, signOut } = useAuth();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [savingName, setSavingName] = useState(false);
   const [password, setPassword] = useState("");
@@ -37,21 +40,26 @@ function SettingsPage() {
 
   const saveName = async () => {
     if (!user) return;
-    if (!name.trim()) return toast.error("Display name can't be empty");
+    const checked = validateDisplayName(name);
+    if (!checked.valid) return toast.error(checked.error);
     setSavingName(true);
     const { error } = await supabase
       .from("profiles")
-      .update({ display_name: name.trim() })
+      .update({ display_name: checked.value })
       .eq("id", user.id);
+    if (error) {
+      setSavingName(false);
+      return toast.error(error.message);
+    }
+    await supabase.auth.updateUser({ data: { full_name: checked.value } }).catch(() => {});
     setSavingName(false);
-    if (error) return toast.error(error.message);
     await refreshProfile();
     toast.success("Profile updated");
   };
 
   const savePassword = async () => {
-    if (password.length < 8) return toast.error("Password must be at least 8 characters");
-    if (password !== confirm) return toast.error("Passwords don't match");
+    const pwErr = validatePasswordPair(password, confirm);
+    if (pwErr) return toast.error(pwErr);
     setSavingPw(true);
     const { error } = await supabase.auth.updateUser({ password });
     setSavingPw(false);
@@ -61,10 +69,8 @@ function SettingsPage() {
     toast.success("Password updated");
   };
 
-  const signOut = async () => {
-    await queryClient.cancelQueries();
-    queryClient.clear();
-    await supabase.auth.signOut();
+  const handleSignOut = async () => {
+    await signOut();
     navigate({ to: "/signin", replace: true });
   };
 
@@ -134,7 +140,7 @@ function SettingsPage() {
       </div>
 
       <button
-        onClick={signOut}
+        onClick={handleSignOut}
         className="mt-6 inline-flex items-center gap-2 rounded-xl border border-destructive/40 px-4 py-2.5 text-sm font-medium text-destructive transition-colors hover:bg-destructive/10"
       >
         <LogOut className="h-4 w-4" /> Sign out

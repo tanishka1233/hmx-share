@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useAuth } from "@/hooks/use-auth";
+import { createClient } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -15,14 +15,10 @@ import {
   Package,
   AlertCircle,
 } from "lucide-react";
-// qrcode.react is loaded lazily to keep the initial bundle lean.
-const LazyQRCode = lazy(() =>
-  import("qrcode.react").then((m) => ({ default: m.QRCodeSVG })),
-);
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 import { Nav } from "@/components/Nav";
 import { FileTree } from "@/components/FileTree";
-import { supabase } from "@/integrations/supabase/client";
 import {
   EXPIRY_OPTIONS,
   formatBytes,
@@ -30,20 +26,35 @@ import {
   formatRemaining,
   formatSpeed,
 } from "@/lib/format";
+import { buildTree, commonRoot, countFolders, normalizeRelPath } from "@/lib/folder-transfer";
 import {
-  buildTree,
-  commonRoot,
-  countFolders,
-  normalizeRelPath,
-} from "@/lib/folder-transfer";
+  MAX_UPLOAD_BYTES,
+  deduplicateRelPaths,
+  shouldCompressZipEntry,
+} from "@/lib/transfer-security";
+import {
+  cancelTransferUploadFn,
+  completeTransferUploadFn,
+  initTransferUploadFn,
+} from "@/lib/transfers.functions";
+import { applyRemovePickedFile, classifyUploadError, emptyDropMessage } from "@/lib/upload-helpers";
+
+// qrcode.react is loaded lazily to keep the initial bundle lean.
+const LazyQRCode = lazy(() => import("qrcode.react").then((m) => ({ default: m.QRCodeSVG })));
 
 export const Route = createFileRoute("/upload")({
   head: () => ({
     meta: [
       { title: "Upload — HMX Share" },
-      { name: "description", content: "Upload files or entire folders and get a transfer code to share." },
+      {
+        name: "description",
+        content: "Package files or folders into a single ZIP and get a transfer code to share.",
+      },
       { property: "og:title", content: "Upload — HMX Share" },
-      { property: "og:description", content: "Upload files or entire folders and get a transfer code." },
+      {
+        property: "og:description",
+        content: "Package files or folders into a single ZIP and get a transfer code.",
+      },
     ],
   }),
   component: UploadPage,
@@ -60,27 +71,41 @@ interface Result {
 
 interface PickedItem {
   file: File;
-  relPath: string; // path inside a dropped folder, or just the file name
+  relPath: string;
 }
 
-const MAX_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
+interface FileWithRelativePath extends File {
+  webkitRelativePath: string;
+}
+
+// Guard against browser tab OOM before compression when raw files are far beyond 50 MB
+const MAX_RAW_SELECTION_BYTES = 250 * 1024 * 1024;
+
+function isFileEntry(entry: FileSystemEntry): entry is FileSystemFileEntry {
+  return entry.isFile;
+}
+
+function isDirectoryEntry(entry: FileSystemEntry): entry is FileSystemDirectoryEntry {
+  return entry.isDirectory;
+}
 
 // Walk a DataTransferItem tree (files + folders) into a flat list with relative paths.
-async function readEntries(entry: any, path = ""): Promise<PickedItem[]> {
+async function readEntries(entry: FileSystemEntry | null, path = ""): Promise<PickedItem[]> {
   if (!entry) return [];
-  if (entry.isFile) {
-    const file: File = await new Promise((res, rej) => entry.file(res, rej));
+  if (isFileEntry(entry)) {
+    const file = await new Promise<File>((res, rej) => entry.file(res, rej));
     return [{ file, relPath: path + file.name }];
   }
-  if (entry.isDirectory) {
+  if (isDirectoryEntry(entry)) {
     const reader = entry.createReader();
     const items: PickedItem[] = [];
-    // readEntries returns in batches — keep reading until empty
     while (true) {
-      const batch: any[] = await new Promise((res, rej) => reader.readEntries(res, rej));
+      const batch = await new Promise<FileSystemEntry[]>((res, rej) =>
+        reader.readEntries(res, rej),
+      );
       if (!batch.length) break;
       for (const child of batch) {
-        items.push(...(await readEntries(child, path + entry.name + "/")));
+        items.push(...(await readEntries(child, `${path}${entry.name}/`)));
       }
     }
     return items;
@@ -88,16 +113,21 @@ async function readEntries(entry: any, path = ""): Promise<PickedItem[]> {
   return [];
 }
 
-async function collectFromDataTransfer(dt: DataTransfer): Promise<PickedItem[]> {
+async function collectFromDataTransfer(
+  dt: DataTransfer,
+): Promise<{ items: PickedItem[]; hadDirectory: boolean }> {
   const items = dt.items;
   const out: PickedItem[] = [];
+  let hadDirectory = false;
   if (items && items.length) {
-    const entries: any[] = [];
+    const entries: FileSystemEntry[] = [];
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      const entry = (it as any).webkitGetAsEntry?.();
-      if (entry) entries.push(entry);
-      else {
+      const entry = typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null;
+      if (entry) {
+        if (isDirectoryEntry(entry)) hadDirectory = true;
+        entries.push(entry);
+      } else {
         const f = it.getAsFile?.();
         if (f) out.push({ file: f, relPath: f.name });
       }
@@ -106,61 +136,135 @@ async function collectFromDataTransfer(dt: DataTransfer): Promise<PickedItem[]> 
   } else {
     for (const f of Array.from(dt.files)) out.push({ file: f, relPath: f.name });
   }
-  return out;
+  return { items: out, hadDirectory };
 }
 
-function putBlob(
-  url: string,
-  blob: Blob,
-  type: string,
-  onProgress: (loaded: number) => void,
-  register: (xhr: XMLHttpRequest | null) => void,
-) {
-  return new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    register(xhr);
-    xhr.open("PUT", url);
-    xhr.setRequestHeader("Content-Type", type || "application/octet-stream");
-    xhr.setRequestHeader("x-upsert", "true");
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) onProgress(ev.loaded);
-    };
-    xhr.onload = () => {
-      register(null);
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(`Upload failed (${xhr.status})`));
-    };
-    xhr.onerror = () => {
-      register(null);
-      reject(new Error("Network error"));
-    };
-    xhr.onabort = () => {
-      register(null);
-      reject(new Error("Upload cancelled"));
-    };
-    xhr.send(blob);
+function parseXhrHeaders(rawHeaders: string): Headers {
+  const headers = new Headers();
+  for (const line of rawHeaders.trim().split(/[\r\n]+/)) {
+    if (!line) continue;
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim();
+    const val = line.slice(idx + 1).trim();
+    headers.append(key, val);
+  }
+  return headers;
+}
+
+function createXhrProgressFetch(
+  onProgress: (loaded: number, total: number) => void,
+  registerXhr: (xhr: XMLHttpRequest | null) => void,
+): typeof fetch {
+  return (input, init) =>
+    new Promise<Response>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      registerXhr(xhr);
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "PUT").toUpperCase();
+      xhr.open(method, url);
+
+      const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          const lower = key.toLowerCase();
+          if (isFormData && lower === "content-type") return;
+          if (lower === "content-length") return;
+          xhr.setRequestHeader(key, value);
+        });
+      }
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) onProgress(ev.loaded, ev.total);
+      };
+      xhr.onload = () => {
+        registerXhr(null);
+        resolve(
+          new Response(xhr.responseText, {
+            status: xhr.status,
+            statusText: xhr.statusText,
+            headers: parseXhrHeaders(xhr.getAllResponseHeaders()),
+          }),
+        );
+      };
+      xhr.onerror = () => {
+        registerXhr(null);
+        reject(new Error("Network error during upload"));
+      };
+      xhr.onabort = () => {
+        registerXhr(null);
+        reject(new Error("Upload cancelled"));
+      };
+
+      const body = init?.body;
+      if (body === undefined || body === null) xhr.send();
+      else xhr.send(body as XMLHttpRequestBodyInit);
+    });
+}
+
+async function uploadZipViaSignedUrl({
+  path,
+  token,
+  zipBlob,
+  onProgress,
+  registerXhr,
+}: {
+  path: string;
+  token: string;
+  zipBlob: Blob;
+  onProgress: (loaded: number, total: number) => void;
+  registerXhr: (xhr: XMLHttpRequest | null) => void;
+}) {
+  const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+  const SUPABASE_PUBLISHABLE_KEY =
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error("Supabase public configuration is missing");
+  }
+
+  const uploadClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    global: {
+      fetch: createXhrProgressFetch(onProgress, registerXhr),
+    },
+    auth: {
+      storage: undefined,
+      persistSession: false,
+      autoRefreshToken: false,
+    },
   });
+
+  const { error } = await uploadClient.storage
+    .from("transfers")
+    .uploadToSignedUrl(path, token, zipBlob, {
+      contentType: "application/zip",
+    });
+
+  if (error) {
+    throw new Error(error.message || "Upload failed");
+  }
 }
 
 function UploadPage() {
-  const { user } = useAuth();
+  useAuth();
   const [items, setItems] = useState<PickedItem[]>([]);
   const [expiry, setExpiry] = useState<number>(EXPIRY_OPTIONS[2].value);
   const [phase, setPhase] = useState<Phase>("idle");
   const [progress, setProgress] = useState(0);
   const [uploadedBytes, setUploadedBytes] = useState(0);
+  const [uploadTargetBytes, setUploadTargetBytes] = useState(0);
   const [speed, setSpeed] = useState(0);
   const [remaining, setRemaining] = useState(0);
   const [currentFile, setCurrentFile] = useState("");
   const [currentPct, setCurrentPct] = useState(0);
   const [completed, setCompleted] = useState(0);
-  const [failed, setFailed] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [dragging, setDragging] = useState(false);
   const [folderSupported, setFolderSupported] = useState(true);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
-  const cancelledRef = useRef(false);
+  const uploadRunIdRef = useRef(0);
+  const activeTicketRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
@@ -170,44 +274,38 @@ function UploadPage() {
   }, []);
 
   const totalSize = items.reduce((s, it) => s + it.file.size, 0);
-  const isBundle = items.length > 1 || (items.length === 1 && items[0].relPath.includes("/"));
-  const paths = useMemo(() => items.map((it) => normalizeRelPath(it.relPath)), [items]);
+  const isFolderOrMulti =
+    items.length > 1 || (items.length === 1 && items[0].relPath.includes("/"));
+  const paths = useMemo(
+    () => deduplicateRelPaths(items.map((it) => normalizeRelPath(it.relPath) || it.file.name)),
+    [items],
+  );
   const root = useMemo(() => commonRoot(paths), [paths]);
   const folderCount = useMemo(() => countFolders(paths), [paths]);
   const tree = useMemo(
     () => buildTree(items.map((it, i) => ({ path: paths[i], size: it.file.size }))),
     [items, paths],
   );
-  const bundleName = `${root || "hmx-bundle"}.zip`;
+  const bundleName = useMemo(() => {
+    if (root) return `${root}.zip`;
+    if (items.length === 1) return `${items[0].file.name}.zip`;
+    return "hmx-bundle.zip";
+  }, [root, items]);
 
   const itemsRef = useRef<PickedItem[]>([]);
   itemsRef.current = items;
 
-  const setPicked = (list: PickedItem[]) => {
+  const setPicked = useCallback((list: PickedItem[], emptyMsg = "No files selected") => {
     if (!list.length) {
-      toast.error("That folder is empty — nothing to upload");
+      toast.error(emptyMsg);
       return;
     }
-    // Merge with existing selection; skip top-level entries (folder or file) that already exist.
-    const topOf = (p: string) => normalizeRelPath(p).split("/")[0];
-    const existing = new Set(itemsRef.current.map((it) => topOf(it.relPath)));
-    const skipped = new Set<string>();
-    const added = list.filter((it) => {
-      const top = topOf(it.relPath);
-      if (existing.has(top)) {
-        skipped.add(top);
-        return false;
-      }
-      return true;
-    });
-    if (skipped.size) {
-      toast.warning(`Skipped duplicate: ${Array.from(skipped).join(", ")}`);
-    }
-    if (!added.length) return;
-    const merged = [...itemsRef.current, ...added];
-    const total = merged.reduce((s, it) => s + it.file.size, 0);
-    if (total > MAX_SIZE) {
-      toast.error(`Selection exceeds ${formatBytes(MAX_SIZE)} limit`);
+    const merged = [...itemsRef.current, ...list];
+    const rawTotal = merged.reduce((s, it) => s + it.file.size, 0);
+    if (rawTotal > MAX_RAW_SELECTION_BYTES) {
+      toast.error(
+        `Selection is too large to zip safely in browser (${formatBytes(rawTotal)}). Final ZIP must be ${formatBytes(MAX_UPLOAD_BYTES)} or less.`,
+      );
       return;
     }
     itemsRef.current = merged;
@@ -215,131 +313,119 @@ function UploadPage() {
     setPhase("picked");
     setError(null);
     setProgress(0);
-  };
-
-  const onDrop = useCallback(async (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    try {
-      const picked = await collectFromDataTransfer(e.dataTransfer);
-      setPicked(picked);
-    } catch {
-      toast.error("Could not read dropped items");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const onDrop = useCallback(
+    async (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragging(false);
+      try {
+        const { items: picked, hadDirectory } = await collectFromDataTransfer(e.dataTransfer);
+        setPicked(picked, emptyDropMessage(hadDirectory));
+      } catch {
+        toast.error("Could not read dropped items");
+      }
+    },
+    [setPicked],
+  );
 
   const onFilesPicked = (files: FileList | null) => {
     if (!files) return;
     const list: PickedItem[] = Array.from(files).map((f) => ({
       file: f,
-      // <input webkitdirectory> exposes relative path
-      relPath: (f as any).webkitRelativePath || f.name,
+      relPath: (f as FileWithRelativePath).webkitRelativePath || f.name,
     }));
-    setPicked(list);
+    setPicked(list, "No files selected");
   };
 
   const cancelUpload = () => {
-    cancelledRef.current = true;
+    uploadRunIdRef.current += 1;
     xhrRef.current?.abort();
     xhrRef.current = null;
+    const ticket = activeTicketRef.current;
+    activeTicketRef.current = null;
+    if (ticket) {
+      void cancelTransferUploadFn({ data: { uploadTicket: ticket } }).catch(() => {});
+    }
     setPhase("picked");
     setProgress(0);
+    setUploadedBytes(0);
+    setUploadTargetBytes(0);
+    setSpeed(0);
+    setRemaining(0);
+    setCurrentFile("");
+    setCurrentPct(0);
   };
 
   const reset = () => {
+    uploadRunIdRef.current += 1;
+    activeTicketRef.current = null;
+    itemsRef.current = [];
     setItems([]);
     setResult(null);
     setPhase("idle");
     setProgress(0);
     setUploadedBytes(0);
+    setUploadTargetBytes(0);
+    setSpeed(0);
+    setRemaining(0);
     setCurrentFile("");
     setCurrentPct(0);
     setCompleted(0);
-    setFailed(0);
     setError(null);
+  };
+
+  const removeFileByPath = (targetPath: string) => {
+    const next = applyRemovePickedFile(itemsRef.current, paths, targetPath);
+    if (!next.length) {
+      reset();
+      return;
+    }
+    itemsRef.current = next;
+    setItems(next);
+    setError(null);
+    setPhase("picked");
   };
 
   const startUpload = async () => {
     if (!items.length) return;
+    const runId = ++uploadRunIdRef.current;
+    activeTicketRef.current = null;
     setError(null);
-    cancelledRef.current = false;
     setCompleted(0);
-    setFailed(0);
     setUploadedBytes(0);
+    setUploadTargetBytes(totalSize);
     setProgress(0);
+    setSpeed(0);
+    setRemaining(0);
+    setCurrentPct(0);
 
     try {
-      const { data: codeData, error: codeErr } = await supabase.rpc("generate_transfer_code");
-      if (codeErr || !codeData) throw new Error(codeErr?.message ?? "Could not generate code");
-      const code = codeData as string;
       setPhase("uploading");
-      const startTime = Date.now();
-
-      if (!isBundle) {
-        // ---- single loose file: unchanged behaviour ----
-        const f = items[0].file;
-        const type = f.type || "application/octet-stream";
-        const storagePath = `${code}/${f.name}`;
-        const { data: signed, error: signedErr } = await supabase.storage
-          .from("transfers")
-          .createSignedUploadUrl(storagePath);
-        if (signedErr || !signed) throw new Error(signedErr?.message ?? "Could not sign upload");
-        setCurrentFile(f.name);
-        await putBlob(
-          signed.signedUrl,
-          f,
-          type,
-          (loaded) => {
-            const pct = (loaded / Math.max(f.size, 1)) * 100;
-            const elapsed = (Date.now() - startTime) / 1000;
-            const bps = loaded / Math.max(elapsed, 0.001);
-            setProgress(pct);
-            setCurrentPct(pct);
-            setUploadedBytes(loaded);
-            setSpeed(bps);
-            setRemaining((f.size - loaded) / Math.max(bps, 1));
-          },
-          (x) => (xhrRef.current = x),
-        );
-        setCompleted(1);
-
-        const expiresAt = new Date(Date.now() + expiry).toISOString();
-        const { error: insertErr } = await supabase.from("transfers").insert({
-          transfer_code: code,
-          file_name: f.name,
-          file_size: f.size,
-          file_type: type,
-          storage_path: storagePath,
-          expires_at: expiresAt,
-          user_id: user?.id ?? null,
-          file_count: 1,
-        });
-        if (insertErr) throw new Error(insertErr.message);
-        setResult({ code, fileName: f.name, fileSize: f.size, expiresAt });
-        setPhase("done");
-        toast.success("Upload complete!");
-        return;
-      }
-
-      // ---- folder / multi-file: create and upload the actual ZIP archive ----
       setCurrentFile(bundleName);
+
+      // 1) Combine all selected files/folders into ONE ZIP archive
       const JSZip = (await import("jszip")).default;
+      if (uploadRunIdRef.current !== runId) return;
+
       const zip = new JSZip();
       items.forEach((it, i) => {
         const rel = paths[i];
-        if (rel) zip.file(rel, it.file);
+        if (!rel) return;
+        const compress = shouldCompressZipEntry(rel);
+        zip.file(rel, it.file, {
+          compression: compress ? "DEFLATE" : "STORE",
+          ...(compress ? { compressionOptions: { level: 3 } } : {}),
+        });
       });
 
       const zipBlob = await zip.generateAsync(
         {
           type: "blob",
           mimeType: "application/zip",
-          compression: "DEFLATE",
-          compressionOptions: { level: 6 },
         },
         (metadata) => {
-          if (cancelledRef.current) return;
+          if (uploadRunIdRef.current !== runId) return;
           const pct = Math.min(metadata.percent, 100);
           setCurrentFile(metadata.currentFile || bundleName);
           setCurrentPct(pct);
@@ -347,51 +433,92 @@ function UploadPage() {
           setUploadedBytes(Math.round((pct / 100) * totalSize * 0.2));
         },
       );
-      if (cancelledRef.current) throw new Error("Upload cancelled");
+
+      if (uploadRunIdRef.current !== runId) return;
       if (zipBlob.size === 0) throw new Error("Could not create ZIP archive");
 
-      const storagePath = `${code}/${bundleName}`;
-      const { data: signed, error: signedErr } = await supabase.storage
-        .from("transfers")
-        .createSignedUploadUrl(storagePath, { upsert: true });
-      if (signedErr || !signed) throw new Error(signedErr?.message ?? "Could not sign upload");
-      await putBlob(
-        signed.signedUrl,
-        zipBlob,
-        "application/zip",
-        (loaded) => {
-          const pct = (loaded / Math.max(zipBlob.size, 1)) * 100;
-          const elapsed = (Date.now() - startTime) / 1000;
-          const bps = loaded / Math.max(elapsed, 0.001);
-          setProgress(20 + pct * 0.8);
-          setCurrentPct(pct);
-          setUploadedBytes(Math.min(totalSize, Math.round(totalSize * 0.2 + totalSize * 0.8 * (pct / 100))));
-          setSpeed(bps);
-          setRemaining((zipBlob.size - loaded) / Math.max(bps, 1));
+      // 2) Enforce Supabase Free-plan 50 MB limit against the FINAL ZIP archive before uploading
+      if (zipBlob.size > MAX_UPLOAD_BYTES) {
+        throw new Error(
+          `Final ZIP archive is ${formatBytes(zipBlob.size)}, which exceeds the ${formatBytes(MAX_UPLOAD_BYTES)} limit. Remove some files or select smaller ones.`,
+        );
+      }
+
+      // 3) Server-side upload initialization (creates pending transfer + signed upload token)
+      setUploadTargetBytes(zipBlob.size);
+      setUploadedBytes(0);
+      const init = await initTransferUploadFn({
+        data: {
+          fileName: bundleName,
+          fileSize: zipBlob.size,
+          fileCount: items.length,
+          expiryMs: expiry,
         },
-        (x) => (xhrRef.current = x),
-      );
+      });
+
+      if (uploadRunIdRef.current !== runId) {
+        void cancelTransferUploadFn({ data: { uploadTicket: init.uploadTicket } }).catch(() => {});
+        return;
+      }
+      activeTicketRef.current = init.uploadTicket;
+
+      // 4) Upload ZIP via official Supabase signed upload SDK with XHR progress & cancel
+      const uploadStartTime = Date.now();
+      await uploadZipViaSignedUrl({
+        path: init.path,
+        token: init.token,
+        zipBlob,
+        onProgress: (loaded, total) => {
+          if (uploadRunIdRef.current !== runId) return;
+          const effectiveTotal = Math.max(total || zipBlob.size, 1);
+          const pct = Math.min((loaded / effectiveTotal) * 100, 100);
+          const elapsed = (Date.now() - uploadStartTime) / 1000;
+          const bps = loaded / Math.max(elapsed, 0.001);
+          setCurrentFile(bundleName);
+          setCurrentPct(pct);
+          setProgress(20 + pct * 0.8);
+          setUploadedBytes(Math.min(zipBlob.size, loaded));
+          setSpeed(bps);
+          setRemaining(Math.max(0, zipBlob.size - loaded) / Math.max(bps, 1));
+        },
+        registerXhr: (x) => (xhrRef.current = x),
+      });
+
+      if (uploadRunIdRef.current !== runId) {
+        const ticket = activeTicketRef.current;
+        activeTicketRef.current = null;
+        if (ticket) void cancelTransferUploadFn({ data: { uploadTicket: ticket } }).catch(() => {});
+        return;
+      }
       setCompleted(items.length);
 
-      const expiresAt = new Date(Date.now() + expiry).toISOString();
-      const { error: insertErr } = await supabase.from("transfers").insert({
-        transfer_code: code,
-        file_name: bundleName,
-        file_size: zipBlob.size,
-        file_type: "application/zip",
-        storage_path: storagePath,
-        expires_at: expiresAt,
-        user_id: user?.id ?? null,
-        file_count: items.length,
-      });
-      if (insertErr) throw new Error(insertErr.message);
+      // 5) Server-side upload verification & activation (idempotent retry once on transient failure)
+      let completedRes: Result;
+      try {
+        completedRes = await completeTransferUploadFn({
+          data: { uploadTicket: init.uploadTicket },
+        });
+      } catch {
+        if (uploadRunIdRef.current !== runId) return;
+        completedRes = await completeTransferUploadFn({
+          data: { uploadTicket: init.uploadTicket },
+        });
+      }
 
-      setResult({ code, fileName: bundleName, fileSize: zipBlob.size, expiresAt });
+      if (uploadRunIdRef.current !== runId) return;
+      activeTicketRef.current = null;
+      setResult(completedRes);
       setPhase("done");
       toast.success("Upload complete!");
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Upload failed";
-      if (msg !== "Upload cancelled") {
+      if (uploadRunIdRef.current !== runId) return;
+      const ticket = activeTicketRef.current;
+      activeTicketRef.current = null;
+      if (ticket) {
+        void cancelTransferUploadFn({ data: { uploadTicket: ticket } }).catch(() => {});
+      }
+      const msg = classifyUploadError(e, MAX_UPLOAD_BYTES);
+      if (msg !== "Upload cancelled" && msg !== "Upload cancelled.") {
         setError(msg);
         setPhase("error");
         toast.error(msg);
@@ -400,6 +527,11 @@ function UploadPage() {
   };
 
   const busy = phase === "uploading";
+  const folderInputProps = {
+    webkitdirectory: "",
+    directory: "",
+    mozdirectory: "",
+  } as React.InputHTMLAttributes<HTMLInputElement>;
 
   return (
     <div className="min-h-screen">
@@ -419,10 +551,24 @@ function UploadPage() {
                 Upload <span className="gradient-text">anything</span>
               </h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                Drop files or entire folders — any type, up to {formatBytes(MAX_SIZE)}.
+                Drop files or entire folders — packaged into one ZIP, up to{" "}
+                {formatBytes(MAX_UPLOAD_BYTES)}.
               </p>
 
               <div
+                role={!items.length ? "button" : undefined}
+                tabIndex={!items.length ? 0 : undefined}
+                aria-label={!items.length ? "Choose or drop files to upload" : undefined}
+                onKeyDown={(e) => {
+                  if (
+                    !items.length &&
+                    e.target === e.currentTarget &&
+                    (e.key === "Enter" || e.key === " ")
+                  ) {
+                    e.preventDefault();
+                    inputRef.current?.click();
+                  }
+                }}
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDragging(true);
@@ -439,18 +585,21 @@ function UploadPage() {
                   type="file"
                   multiple
                   className="hidden"
-                  onChange={(e) => { onFilesPicked(e.target.files); e.target.value = ""; }}
+                  onChange={(e) => {
+                    onFilesPicked(e.target.files);
+                    e.target.value = "";
+                  }}
                 />
                 <input
                   ref={folderInputRef}
                   type="file"
                   className="hidden"
-                  // @ts-expect-error non-standard attributes for folder picking
-                  webkitdirectory=""
-                  directory=""
-                  mozdirectory=""
+                  {...folderInputProps}
                   multiple
-                  onChange={(e) => { onFilesPicked(e.target.files); e.target.value = ""; }}
+                  onChange={(e) => {
+                    onFilesPicked(e.target.files);
+                    e.target.value = "";
+                  }}
                 />
                 {!items.length ? (
                   <>
@@ -499,7 +648,7 @@ function UploadPage() {
                   <div className="text-left">
                     <div className="flex items-center gap-4">
                       <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-muted">
-                        {isBundle ? (
+                        {isFolderOrMulti ? (
                           root ? (
                             <FolderIcon className="h-5 w-5 text-primary" />
                           ) : (
@@ -511,12 +660,13 @@ function UploadPage() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-medium">
-                          {isBundle ? root || `${items.length} items` : items[0].file.name}
+                          {isFolderOrMulti ? root || `${items.length} items` : items[0].file.name}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          {isBundle
+                          {isFolderOrMulti
                             ? `${items.length} files · ${folderCount} folders · ${formatBytes(totalSize)}`
-                            : formatBytes(totalSize)}
+                            : formatBytes(totalSize)}{" "}
+                          → {bundleName}
                         </p>
                       </div>
                       {!busy && (
@@ -532,9 +682,15 @@ function UploadPage() {
                         </button>
                       )}
                     </div>
-                    {isBundle && !busy && (
+                    {totalSize > MAX_UPLOAD_BYTES && !busy && (
+                      <p className="mt-3 text-xs text-amber-400">
+                        Selected files total {formatBytes(totalSize)}. The final ZIP must be{" "}
+                        {formatBytes(MAX_UPLOAD_BYTES)} or less to upload.
+                      </p>
+                    )}
+                    {isFolderOrMulti && !busy && (
                       <div className="mt-4" onClick={(e) => e.stopPropagation()}>
-                        <FileTree nodes={tree} />
+                        <FileTree nodes={tree} onRemoveFile={removeFileByPath} />
                       </div>
                     )}
                   </div>
@@ -547,9 +703,9 @@ function UploadPage() {
                   animate={{ opacity: 1 }}
                   className="mt-6 rounded-2xl glass p-5"
                 >
-                  <label className="flex items-center gap-2 text-sm font-medium">
+                  <p className="flex items-center gap-2 text-sm font-medium">
                     <Clock className="h-4 w-4 text-primary" /> Expires after
-                  </label>
+                  </p>
                   <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
                     {EXPIRY_OPTIONS.map((opt) => (
                       <button
@@ -575,9 +731,7 @@ function UploadPage() {
                   className="mt-6 rounded-2xl glass p-5"
                 >
                   <div className="flex items-baseline justify-between text-sm">
-                    <span className="truncate font-medium">
-                      Uploading {isBundle ? root || `${items.length} items` : items[0]?.file.name}
-                    </span>
+                    <span className="truncate font-medium">Uploading {bundleName}</span>
                     <span className="font-mono tabular-nums text-primary">
                       {progress.toFixed(1)}%
                     </span>
@@ -591,15 +745,14 @@ function UploadPage() {
                   </div>
                   <div className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
                     <span>
-                      {formatBytes(uploadedBytes)} / {formatBytes(totalSize)}
+                      {formatBytes(uploadedBytes)} / {formatBytes(uploadTargetBytes || totalSize)}
                     </span>
                     <span>
                       {completed} / {items.length} files
-                      {failed > 0 && <span className="text-destructive"> · {failed} failed</span>}
                     </span>
                   </div>
 
-                  {isBundle && currentFile && (
+                  {currentFile && (
                     <div className="mt-4 rounded-xl bg-background/40 p-3">
                       <p className="truncate font-mono text-xs text-muted-foreground">
                         {currentFile}
@@ -639,9 +792,9 @@ function UploadPage() {
                 >
                   {phase === "error"
                     ? "Try again"
-                    : isBundle
-                    ? `Upload ${items.length} files`
-                    : "Upload & generate code"}
+                    : isFolderOrMulti
+                      ? `Upload ${items.length} files as ZIP`
+                      : "Upload ZIP & generate code"}
                 </button>
               )}
             </motion.div>
@@ -661,13 +814,15 @@ function ResultView({ result, onReset }: { result: Result; onReset: () => void }
   const msLeft = new Date(result.expiresAt).getTime() - now;
 
   const shareUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/download?code=${result.code}`
-      : "";
+    typeof window !== "undefined" ? `${window.location.origin}/download?code=${result.code}` : "";
 
   const copy = async (text: string, label: string) => {
-    await navigator.clipboard.writeText(text);
-    toast.success(`${label} copied`);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${label} copied`);
+    } catch {
+      toast.error("Copy failed");
+    }
   };
 
   const share = async () => {
@@ -703,9 +858,7 @@ function ResultView({ result, onReset }: { result: Result; onReset: () => void }
       </div>
 
       <div className="mt-8 rounded-3xl glass p-6 sm:p-8 text-center shadow-[var(--shadow-card)]">
-        <p className="text-xs uppercase tracking-widest text-muted-foreground">
-          Transfer code
-        </p>
+        <p className="text-xs uppercase tracking-widest text-muted-foreground">Transfer code</p>
         <p className="mt-3 font-mono text-3xl font-bold tracking-widest sm:text-5xl gradient-text">
           {result.code}
         </p>
@@ -730,8 +883,13 @@ function ResultView({ result, onReset }: { result: Result; onReset: () => void }
           </button>
         </div>
 
-        <div className="mx-auto mt-8 w-fit rounded-2xl bg-white p-3" style={{ minHeight: 168, minWidth: 168 }}>
-          <Suspense fallback={<div className="h-[144px] w-[144px] animate-pulse rounded bg-muted" />}>
+        <div
+          className="mx-auto mt-8 w-fit rounded-2xl bg-white p-3"
+          style={{ minHeight: 168, minWidth: 168 }}
+        >
+          <Suspense
+            fallback={<div className="h-[144px] w-[144px] animate-pulse rounded bg-muted" />}
+          >
             <LazyQRCode value={shareUrl} size={144} level="M" />
           </Suspense>
         </div>
@@ -749,9 +907,7 @@ function ResultView({ result, onReset }: { result: Result; onReset: () => void }
         <div className="flex items-center gap-3">
           <FileIcon className="h-4 w-4 text-primary" />
           <span className="truncate flex-1">{result.fileName}</span>
-          <span className="text-muted-foreground shrink-0">
-            {formatBytes(result.fileSize)}
-          </span>
+          <span className="text-muted-foreground shrink-0">{formatBytes(result.fileSize)}</span>
         </div>
       </div>
 
